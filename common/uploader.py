@@ -149,30 +149,32 @@ def resolve_ssh_user(ssh_host: str, ssh_user: Optional[str] = None) -> str:
     Resolves the GITA SSH username for per-user file ownership and audit logging.
     Priority: explicit ssh_user -> OPTNET_GITA_USER env -> `ssh -G <host>` -> local user.
     """
-    if ssh_user:
+    if ssh_user and ssh_user.strip():
         return ssh_user.strip()
 
     env_user = os.environ.get("OPTNET_GITA_USER", "").strip()
     if env_user:
         return env_user
 
-    ssh_bin = shutil.which("ssh")
-    if ssh_bin:
-        try:
-            res = subprocess.run(
-                [ssh_bin, "-G", ssh_host],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if res.returncode == 0:
-                for line in res.stdout.splitlines():
-                    if line.lower().startswith("user "):
-                        parsed = line.split(None, 1)[1].strip()
-                        if parsed:
-                            return parsed
-        except (OSError, subprocess.SubprocessError):
-            pass
+    clean_host = ssh_host.strip()
+    if clean_host and not clean_host.startswith("-"):
+        ssh_bin = shutil.which("ssh")
+        if ssh_bin:
+            try:
+                res = subprocess.run(
+                    [ssh_bin, "-G", "--", clean_host],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if res.returncode == 0:
+                    for line in res.stdout.splitlines():
+                        if line.lower().startswith("user "):
+                            parsed = line.split(None, 1)[1].strip()
+                            if parsed:
+                                return parsed
+            except (OSError, subprocess.SubprocessError):
+                pass
 
     return getpass.getuser()
 
@@ -187,10 +189,19 @@ def infer_remote_relative_path(
     - Otherwise, if a technology directory (e.g., ``rof_qpsk`` / ``rof_16qam``) appears
       in dataset_path's ancestry, preserves the hierarchy starting from that directory.
     - Otherwise falls back to ``dataset_path.name``.
+
+    Raises:
+        ValueError: If ``tech_subdir`` contains parent-directory traversal segments (``..``).
     """
     resolved = dataset_path.resolve()
     if tech_subdir:
-        clean_sub = tech_subdir.strip().strip("/")
+        normalized = tech_subdir.strip().replace("\\", "/")
+        segments = [seg for seg in normalized.split("/") if seg]
+        if any(seg == ".." for seg in segments):
+            raise ValueError(
+                f"Invalid tech_subdir '{tech_subdir}': parent directory traversal ('..') is not allowed."
+            )
+        clean_sub = "/".join(seg for seg in segments if seg != ".")
         return f"{clean_sub}/{resolved.name}" if clean_sub else resolved.name
 
     parts = resolved.parts
@@ -384,12 +395,15 @@ def _append_remote_upload_log(
         f"( flock -x 200 && printf '%s\\n' {shlex.quote(json_line)} >> {shlex.quote(log_path)} ) 200>>{shlex.quote(lock_path)}; "
         f"else printf '%s\\n' {shlex.quote(json_line)} >> {shlex.quote(log_path)}; fi"
     )
-    res = subprocess.run(
-        [*ssh_cmd, ssh_target, remote_cmd],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    try:
+        res = subprocess.run(
+            [*ssh_cmd, ssh_target, remote_cmd],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return False, f"No se pudo actualizar upload_log.jsonl: {exc}"
     if res.returncode == 0:
         return True, f"Registro de auditoría añadido en {log_path}"
     return False, f"No se pudo actualizar upload_log.jsonl: {res.stderr.strip()}"
@@ -464,7 +478,10 @@ def upload_dataset_to_gita(
     resolved_host = (
         ssh_host or os.environ.get("OPTNET_GITA_HOST") or DEFAULT_GITA_HOST
     ).strip()
-    resolved_user = resolve_ssh_user(resolved_host, ssh_user=ssh_user)
+    explicit_user = (
+        (ssh_user or "").strip() or os.environ.get("OPTNET_GITA_USER", "").strip()
+    )
+    resolved_user = resolve_ssh_user(resolved_host, ssh_user=explicit_user or None)
     resolved_root = (
         remote_root
         or os.environ.get("OPTNET_GITA_REMOTE_ROOT")
@@ -472,7 +489,7 @@ def upload_dataset_to_gita(
         or DEFAULT_GITA_REMOTE_ROOT
     ).rstrip("/")
 
-    ssh_target = f"{ssh_user.strip()}@{resolved_host}" if ssh_user else resolved_host
+    ssh_target = f"{explicit_user}@{resolved_host}" if explicit_user else resolved_host
     rel_dest = infer_remote_relative_path(local_path, tech_subdir=tech_subdir)
     remote_dir = f"{resolved_root}/{rel_dest}"
 
@@ -482,6 +499,7 @@ def upload_dataset_to_gita(
     rsync_cmd = [
         rsync_bin or "rsync",
         "-av",
+        "--protect-args",
         "--skip-compress=npz/complex64/h5",
         "--partial",
         "--chmod=Dg+s,ug+rwX,o-rwx",
@@ -508,37 +526,43 @@ def upload_dataset_to_gita(
         )
 
     # Ensure remote directory exists with SGID group-writable permissions
-    mkdir_res = subprocess.run(
-        [
-            *ssh_cmd,
-            ssh_target,
-            f"umask 002 && mkdir -p {shlex.quote(remote_dir)}",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
+    connect_hint = (
+        "\nRecuerda: las redes Wi-Fi VisitanteUdeA y SoyUdeA bloquean el puerto SSH "
+        "de acceso a GITA; conéctate por cable Ethernet."
     )
+    try:
+        mkdir_res = subprocess.run(
+            [
+                *ssh_cmd,
+                ssh_target,
+                f"umask 002 && mkdir -p {shlex.quote(remote_dir)}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return False, f"Error conectando con GITA ({ssh_target}): {exc}{connect_hint}"
     if mkdir_res.returncode != 0:
         err = mkdir_res.stderr.strip()
-        hint = (
-            "\nRecuerda: las redes Wi-Fi VisitanteUdeA y SoyUdeA bloquean el puerto SSH "
-            "de acceso a GITA; conéctate por cable Ethernet."
-        )
-        return False, f"Error conectando con GITA ({ssh_target}): {err}{hint}"
+        return False, f"Error conectando con GITA ({ssh_target}): {err}{connect_hint}"
 
-    transfer_res = subprocess.run(
-        rsync_cmd,
-        capture_output=True,
-        text=True,
-        timeout=timeout_seconds,
+    rsync_hint = (
+        "\nVerifica conexión por cable Ethernet (VisitanteUdeA/SoyUdeA bloquean GITA) "
+        "y tus credenciales SSH (--ssh-user / -i)."
     )
+    try:
+        transfer_res = subprocess.run(
+            rsync_cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return False, f"Error ejecutando rsync hacia GITA: {exc}{rsync_hint}"
     if transfer_res.returncode != 0:
         err = transfer_res.stderr.strip()
-        hint = (
-            "\nVerifica conexión por cable Ethernet (VisitanteUdeA/SoyUdeA bloquean GITA) "
-            "y tus credenciales SSH (--ssh-user / -i)."
-        )
-        return False, f"Error ejecutando rsync hacia GITA: {err}{hint}"
+        return False, f"Error ejecutando rsync hacia GITA: {err}{rsync_hint}"
 
     stats = _collect_dataset_stats(local_path, include_raw=include_raw)
     audit_record = {

@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import subprocess
 from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
@@ -12,6 +13,7 @@ from common.uploader import (
     check_gita_network_access,
     infer_remote_relative_path,
     resolve_identity_file,
+    resolve_ssh_user,
     upload_dataset_to_gita,
     validate_dataset_upload_path,
     verify_archive_coverage,
@@ -177,6 +179,7 @@ def test_upload_dataset_to_gita_success_with_audit_log(tmp_path: Path):
 
         rsync_call_args = mock_run.call_args_list[1][0][0]
         assert "-av" in rsync_call_args
+        assert "--protect-args" in rsync_call_args
         assert "-avz" not in rsync_call_args
         assert "--progress" not in rsync_call_args
         assert "--skip-compress=npz/complex64/h5" in rsync_call_args
@@ -232,6 +235,7 @@ def test_upload_dataset_to_gita_include_raw_opt_in(tmp_path: Path):
 
         rsync_call_args = mock_run.call_args_list[1][0][0]
         assert "-av" in rsync_call_args
+        assert "--protect-args" in rsync_call_args
         assert "-avz" not in rsync_call_args
         assert "--progress" not in rsync_call_args
         assert "--skip-compress=npz/complex64/h5" in rsync_call_args
@@ -369,3 +373,125 @@ def test_upload_dataset_to_gita_aborts_when_no_npz_found(
         assert "--include-raw" in msg
 
     mock_run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad_subdir",
+    ["../etc", "rof_qpsk/../../escape", "..", "rof_qpsk\\..\\escape"],
+)
+def test_infer_remote_relative_path_rejects_traversal(bad_subdir: str):
+    with pytest.raises(ValueError, match="traversal"):
+        infer_remote_relative_path(Path("/tmp/my_exp"), tech_subdir=bad_subdir)
+
+
+def test_resolve_ssh_user_hardening(monkeypatch):
+    monkeypatch.delenv("OPTNET_GITA_USER", raising=False)
+
+    with (
+        patch("common.uploader.shutil.which", return_value="/usr/bin/ssh"),
+        patch("common.uploader.subprocess.run") as mock_run,
+        patch("common.uploader.getpass.getuser", return_value="localuser"),
+    ):
+        assert resolve_ssh_user("-oProxyCommand=evil") == "localuser"
+        mock_run.assert_not_called()
+
+        mock_run.return_value = MagicMock(returncode=0, stdout="user gitauser\n", stderr="")
+        assert resolve_ssh_user("gita") == "gitauser"
+        mock_run.assert_called_once()
+        assert mock_run.call_args[0][0] == ["/usr/bin/ssh", "-G", "--", "gita"]
+
+    monkeypatch.setenv("OPTNET_GITA_USER", "envuser")
+    assert resolve_ssh_user("gita", ssh_user="   ") == "envuser"
+
+
+def test_upload_dataset_to_gita_uses_optnet_gita_user_and_handles_blank_ssh_user(
+    tmp_path: Path, monkeypatch
+):
+    exp_dir = tmp_path / "rof_qpsk" / "dfb" / "user_target_exp"
+    exp_dir.mkdir(parents=True)
+    key = _make_dummy_key(tmp_path)
+
+    monkeypatch.setenv("OPTNET_GITA_USER", "hanna.colorado")
+    with patch("common.uploader.detect_active_wifi_ssid", return_value=None):
+        ok, msg = upload_dataset_to_gita(
+            exp_dir,
+            ssh_host="gita",
+            ssh_user=None,
+            identity_file=key,
+            dry_run=True,
+        )
+        assert ok is True
+        assert "hanna.colorado@gita:/export2/camontoya/sofa_datasets/rof_qpsk/dfb/user_target_exp/" in msg
+        assert "--protect-args" in msg
+
+    monkeypatch.delenv("OPTNET_GITA_USER", raising=False)
+    with (
+        patch("common.uploader.detect_active_wifi_ssid", return_value=None),
+        patch("common.uploader.resolve_ssh_user", return_value="camontoya"),
+    ):
+        ok, msg = upload_dataset_to_gita(
+            exp_dir,
+            ssh_host="gita",
+            ssh_user="   ",
+            identity_file=key,
+            dry_run=True,
+        )
+        assert ok is True
+        assert "@gita:" not in msg
+        assert "gita:/export2/camontoya/sofa_datasets/rof_qpsk/dfb/user_target_exp/" in msg
+
+
+def test_upload_dataset_to_gita_handles_subprocess_timeouts_gracefully(tmp_path: Path):
+    exp_dir = tmp_path / "rof_qpsk" / "uspl" / "timeout_exp"
+    dist_dir = exp_dir / "0km"
+    dist_dir.mkdir(parents=True)
+    np.array([1 + 1j, -1 - 1j], dtype=np.complex64).tofile(dist_dir / "sample.complex64")
+    npz_path = compress_distance_folder(dist_dir)
+    assert npz_path is not None
+    key = _make_dummy_key(tmp_path)
+
+    # Case 1: Timeout during _append_remote_upload_log warns without failing successful rsync
+    with (
+        patch("common.uploader.subprocess.run") as mock_run,
+        patch("common.uploader.detect_active_wifi_ssid", return_value=None),
+        patch("common.uploader.shutil.which", return_value="/usr/bin/rsync"),
+        patch("common.uploader.resolve_ssh_user", return_value="camontoya"),
+    ):
+        mock_run.side_effect = [
+            MagicMock(returncode=0, stdout="", stderr=""),  # mkdir -p
+            MagicMock(returncode=0, stdout="ok", stderr=""),  # rsync
+            subprocess.TimeoutExpired(cmd="ssh", timeout=30),  # append upload_log.jsonl
+        ]
+        ok, msg = upload_dataset_to_gita(exp_dir, identity_file=key, dry_run=False)
+        assert ok is True
+        assert "⚠️" in msg
+        assert "No se pudo actualizar upload_log.jsonl" in msg
+
+    # Case 2: Timeout during mkdir -p returns clean error tuple
+    with (
+        patch("common.uploader.subprocess.run") as mock_run,
+        patch("common.uploader.detect_active_wifi_ssid", return_value=None),
+        patch("common.uploader.shutil.which", return_value="/usr/bin/rsync"),
+        patch("common.uploader.resolve_ssh_user", return_value="camontoya"),
+    ):
+        mock_run.side_effect = subprocess.TimeoutExpired(cmd="ssh", timeout=30)
+        ok, msg = upload_dataset_to_gita(exp_dir, identity_file=key, dry_run=False)
+        assert ok is False
+        assert "Error conectando con GITA" in msg
+        assert "cable Ethernet" in msg
+
+    # Case 3: Timeout during rsync returns clean error tuple
+    with (
+        patch("common.uploader.subprocess.run") as mock_run,
+        patch("common.uploader.detect_active_wifi_ssid", return_value=None),
+        patch("common.uploader.shutil.which", return_value="/usr/bin/rsync"),
+        patch("common.uploader.resolve_ssh_user", return_value="camontoya"),
+    ):
+        mock_run.side_effect = [
+            MagicMock(returncode=0, stdout="", stderr=""),  # mkdir -p
+            subprocess.TimeoutExpired(cmd="rsync", timeout=3600),  # rsync
+        ]
+        ok, msg = upload_dataset_to_gita(exp_dir, identity_file=key, dry_run=False)
+        assert ok is False
+        assert "Error ejecutando rsync hacia GITA" in msg
+        assert "cable Ethernet" in msg
