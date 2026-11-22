@@ -1,11 +1,14 @@
 """Tests for pipeline orchestrator and CLI."""
 
 import csv
+import importlib
+import json
 import sys
 from pathlib import Path
 import numpy as np
 import pytest
 
+from common.compressor import compress_distance_folder
 from qpsk_src.demodulator import modulate_qpsk
 from qpsk_src.pipeline import load_tx_reference, run_pipeline
 from qpsk_src.cli import main as cli_main
@@ -297,4 +300,65 @@ def test_run_pipeline_with_evm_options(tmp_path: Path):
     assert "evm_delta_rms_pct" in row
     assert float(row["evm_best_rms_pct"]) < 1e-3
     assert float(row["evm_delta_rms_pct"]) >= 0.0
+
+
+def test_qpsk_and_16qam_pipelines_reject_raw_iq_folder_and_archive(tmp_path: Path):
+    """Both QPSK and 16-QAM pipelines must reject raw I/Q folders and archives without duplicating NPZs."""
+    qam16_pipeline = importlib.import_module("16qam_src.pipeline")
+
+    bits = np.tile([0, 0, 0, 1, 1, 0, 1, 1], 32)
+    tx_file = tmp_path / "tx.txt"
+    tx_file.write_text("".join(map(str, bits)), encoding="utf-8")
+    raw_samples = np.array([1 + 1j, -1 + 1j, -1 - 1j, 1 - 1j] * 16, dtype=np.complex64)
+
+    # Case 1: Folder containing usrp_rx_raw_*.npz (plus loose .complex64)
+    raw_archive_dataset = tmp_path / "raw_archive_dataset"
+    raw_archive_dist = raw_archive_dataset / "0km"
+    raw_archive_dist.mkdir(parents=True)
+    raw_file = raw_archive_dist / "rof_0dBm_0km_osnr30p00dB_650mhz_30p72mbps_rep001.complex64"
+    raw_samples.tofile(raw_file)
+    raw_npz = compress_distance_folder(raw_archive_dist, capture_mode="usrp_rx_raw")
+    assert raw_npz is not None and raw_npz.name.startswith("usrp_rx_raw_")
+
+    for runner in (run_pipeline, qam16_pipeline.run_pipeline):
+        with pytest.raises(ValueError, match="raw I/Q"):
+            runner(raw_archive_dataset, tx_file)
+        assert list(raw_archive_dist.glob("usrp_rx_gui_*.npz")) == []
+
+    # Also verify archive-only folder (no loose .complex64, only usrp_rx_raw_*.npz without manifest)
+    archive_only_dataset = tmp_path / "archive_only_raw_dataset"
+    archive_only_dist = archive_only_dataset / "2km"
+    archive_only_dist.mkdir(parents=True)
+    raw_only_npz = archive_only_dist / "usrp_rx_raw_archive_only_raw_dataset_2km.npz"
+    np.savez(raw_only_npz, sample=raw_samples)
+
+    for runner in (run_pipeline, qam16_pipeline.run_pipeline):
+        with pytest.raises(ValueError, match="raw I/Q"):
+            runner(archive_only_dataset, tx_file)
+        assert list(archive_only_dist.glob("usrp_rx_gui_*.npz")) == []
+
+    # Case 2: Folder containing loose .complex64 + raw .meta.json (no .npz yet)
+    raw_meta_dataset = tmp_path / "raw_meta_dataset"
+    raw_meta_dist = raw_meta_dataset / "5km"
+    raw_meta_dist.mkdir(parents=True)
+    loose_file = raw_meta_dist / "rof_0dBm_5km_osnr29p00dB_650mhz_30p72mbps_rep001.complex64"
+    raw_samples.tofile(loose_file)
+    loose_meta = raw_meta_dist / f"{loose_file.stem}.meta.json"
+    loose_meta.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "capture_mode": "usrp_rx_raw",
+                "signal_domain": "raw_iq",
+                "sps": 4,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    for runner in (run_pipeline, qam16_pipeline.run_pipeline):
+        with pytest.raises(ValueError, match="raw I/Q"):
+            runner(raw_meta_dataset, tx_file)
+        assert list(raw_meta_dist.glob("*.npz")) == []
+        assert list(raw_meta_dist.glob("usrp_rx_gui_*.npz")) == []
 

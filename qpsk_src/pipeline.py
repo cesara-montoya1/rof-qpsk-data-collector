@@ -5,6 +5,11 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 import numpy as np
 
+from common.compressor import (
+    assert_symbol_domain_archive,
+    folder_has_raw_iq_indicators,
+)
+
 from .compressor import compress_distance_folder
 from .demodulator import modulate_qpsk, process_signal
 from .metadata import parse_filename_metadata
@@ -106,9 +111,15 @@ def run_pipeline(
         return True
 
     for dist_folder in distance_folders:
+        if folder_has_raw_iq_indicators(dist_folder):
+            raise ValueError(
+                f"Distance folder '{dist_folder}' contains raw I/Q captures "
+                f"(usrp_rx_raw). Run offline DSP symbol recovery before 1-sps demodulation."
+            )
         npz_path = compress_distance_folder(dist_folder)
         if npz_path is None or not npz_path.exists():
             continue
+        assert_symbol_domain_archive(npz_path)
 
         with np.load(npz_path, allow_pickle=False) as npz_data:
             for filename in npz_data.files:
