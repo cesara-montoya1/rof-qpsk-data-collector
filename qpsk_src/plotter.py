@@ -4,8 +4,12 @@ Generates BER vs SNR and BER vs OSNR curves grouped by distance,
 with options for mean lines and min-max shaded envelopes.
 """
 
+from __future__ import annotations
+
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import List, Optional, Tuple, Union
+
+import numpy as np
 
 
 def load_and_prepare_data(csv_path: Union[Path, str]):
@@ -228,7 +232,7 @@ def generate_ber_plots(
     generated_files = []
 
     # 1. BER vs SNR (Mean only)
-    if "snr_db" in df.columns:
+    if {"snr_db", "ber"}.issubset(df.columns) and not df.dropna(subset=["snr_db", "ber"]).empty:
         p1 = plot_ber_curve(
             df=df,
             x_col="snr_db",
@@ -238,7 +242,8 @@ def generate_ber_plots(
             shaded=False,
             snr_bin_width=snr_bin_width,
         )
-        generated_files.append(p1)
+        if p1.exists():
+            generated_files.append(p1)
 
         # 2. BER vs SNR (Shaded Min-Max)
         p2 = plot_ber_curve(
@@ -250,10 +255,11 @@ def generate_ber_plots(
             shaded=True,
             snr_bin_width=snr_bin_width,
         )
-        generated_files.append(p2)
+        if p2.exists():
+            generated_files.append(p2)
 
     # 3. BER vs OSNR (Mean only)
-    if "osnr_db" in df.columns:
+    if {"osnr_db", "ber"}.issubset(df.columns) and not df.dropna(subset=["osnr_db", "ber"]).empty:
         p3 = plot_ber_curve(
             df=df,
             x_col="osnr_db",
@@ -262,7 +268,8 @@ def generate_ber_plots(
             output_file=output_dir / "ber_vs_osnr_mean.png",
             shaded=False,
         )
-        generated_files.append(p3)
+        if p3.exists():
+            generated_files.append(p3)
 
         # 4. BER vs OSNR (Shaded Min-Max)
         p4 = plot_ber_curve(
@@ -273,7 +280,8 @@ def generate_ber_plots(
             output_file=output_dir / "ber_vs_osnr_shaded.png",
             shaded=True,
         )
-        generated_files.append(p4)
+        if p4.exists():
+            generated_files.append(p4)
 
     return generated_files
 
@@ -331,7 +339,7 @@ def generate_evm_plots(
     generated_files = []
 
     # EVM (dB) vs SNR
-    if "snr_db" in df.columns and "evm_db" in df.columns and not df["evm_db"].dropna().empty:
+    if {"snr_db", "evm_db"}.issubset(df.columns) and not df.dropna(subset=["snr_db", "evm_db"]).empty:
         p1 = plot_evm_curve(
             df=df,
             x_col="snr_db",
@@ -343,7 +351,8 @@ def generate_evm_plots(
             shaded=False,
             snr_bin_width=snr_bin_width,
         )
-        generated_files.append(p1)
+        if p1.exists():
+            generated_files.append(p1)
 
         p2 = plot_evm_curve(
             df=df,
@@ -356,10 +365,11 @@ def generate_evm_plots(
             shaded=True,
             snr_bin_width=snr_bin_width,
         )
-        generated_files.append(p2)
+        if p2.exists():
+            generated_files.append(p2)
 
     # EVM (dB) vs OSNR
-    if "osnr_db" in df.columns and "evm_db" in df.columns and not df["evm_db"].dropna().empty:
+    if {"osnr_db", "evm_db"}.issubset(df.columns) and not df.dropna(subset=["osnr_db", "evm_db"]).empty:
         p3 = plot_evm_curve(
             df=df,
             x_col="osnr_db",
@@ -370,7 +380,8 @@ def generate_evm_plots(
             output_file=output_dir / "evm_vs_osnr_mean.png",
             shaded=False,
         )
-        generated_files.append(p3)
+        if p3.exists():
+            generated_files.append(p3)
 
         p4 = plot_evm_curve(
             df=df,
@@ -382,10 +393,11 @@ def generate_evm_plots(
             output_file=output_dir / "evm_vs_osnr_shaded.png",
             shaded=True,
         )
-        generated_files.append(p4)
+        if p4.exists():
+            generated_files.append(p4)
 
     # EVM RMS (%) vs SNR & OSNR
-    if "snr_db" in df.columns and "evm_rms_pct" in df.columns and not df["evm_rms_pct"].dropna().empty:
+    if {"snr_db", "evm_rms_pct"}.issubset(df.columns) and not df.dropna(subset=["snr_db", "evm_rms_pct"]).empty:
         p5 = plot_evm_curve(
             df=df,
             x_col="snr_db",
@@ -397,9 +409,10 @@ def generate_evm_plots(
             shaded=True,
             snr_bin_width=snr_bin_width,
         )
-        generated_files.append(p5)
+        if p5.exists():
+            generated_files.append(p5)
 
-    if "osnr_db" in df.columns and "evm_rms_pct" in df.columns and not df["evm_rms_pct"].dropna().empty:
+    if {"osnr_db", "evm_rms_pct"}.issubset(df.columns) and not df.dropna(subset=["osnr_db", "evm_rms_pct"]).empty:
         p6 = plot_evm_curve(
             df=df,
             x_col="osnr_db",
@@ -410,7 +423,8 @@ def generate_evm_plots(
             output_file=output_dir / "evm_pct_vs_osnr_shaded.png",
             shaded=True,
         )
-        generated_files.append(p6)
+        if p6.exists():
+            generated_files.append(p6)
 
     return generated_files
 

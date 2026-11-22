@@ -58,7 +58,8 @@ def compute_polar_evm(
     evm_r_pct = float(np.sqrt(np.mean(e_r**2) / p_ref) * 100.0)
 
     delta_theta = np.angle(rx_s * np.conj(tx_s))
-    evm_theta_pct = float(np.sqrt(np.mean(delta_theta**2)) * 100.0)
+    e_theta = r_tx * delta_theta
+    evm_theta_pct = float(np.sqrt(np.mean(e_theta**2) / p_ref) * 100.0)
     phase_jitter_deg = float(np.std(delta_theta) * (180.0 / np.pi))
 
     panr_db = float(10.0 * np.log10((evm_theta_pct**2 + eps) / (evm_r_pct**2 + eps)))

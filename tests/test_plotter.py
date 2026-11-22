@@ -189,3 +189,42 @@ def test_plot_constellation(tmp_path: Path) -> None:
     assert p.exists()
     assert p.stat().st_size > 0
 
+
+def test_plotter_annotations_resolvable_in_pre_314_python() -> None:
+    """Ensure type annotations on plot_constellation resolve via typing.get_type_hints."""
+    import typing
+    import qpsk_src.plotter as plotter
+
+    hints = typing.get_type_hints(plotter.plot_constellation)
+    assert "rx_signal" in hints
+    assert "return" in hints
+
+
+def test_generate_ber_plots_skips_missing_snr_without_phantom_paths(tmp_path: Path) -> None:
+    """Ensure all-NaN snr_db skips SNR plots and never returns non-existent PNG paths."""
+    from qpsk_src.plotter import generate_all_plots, generate_evm_plots
+
+    csv_file = tmp_path / "results_missing_snr.csv"
+    df = pd.DataFrame({
+        "distance_km": [0.0, 0.0, 20.0, 20.0],
+        "snr_db": [np.nan, np.nan, np.nan, np.nan],
+        "osnr_db": [20.0, 25.0, 20.0, 25.0],
+        "ber": [1e-2, 1e-4, 2e-2, 5e-4],
+        "evm_db": [-14.0, -20.0, -13.0, -18.0],
+        "evm_rms_pct": [20.0, 10.0, 22.0, 12.5],
+    })
+    df.to_csv(csv_file, index=False)
+
+    out_dir = tmp_path / "plots"
+    ber_plots = generate_ber_plots(csv_file, output_dir=out_dir)
+    evm_plots = generate_evm_plots(csv_file, output_dir=out_dir)
+    all_plots = generate_all_plots(csv_file, output_dir=out_dir)
+
+    assert len(ber_plots) == 2
+    assert len(evm_plots) == 3
+    assert len(all_plots) == 5
+    for p in ber_plots + evm_plots + all_plots:
+        assert p.exists()
+        assert "_vs_snr_" not in p.name
+
+

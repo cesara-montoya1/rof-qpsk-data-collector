@@ -377,3 +377,17 @@ def test_gnuradio_16qam_end_to_end_simulation():
         text=True,
     )
     assert proc.returncode == 0, f"Simulation failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}"
+
+
+def test_16qam_polar_evm_isotropic_awgn_unbiased():
+    """Verify radius-weighted polar EVM eliminates false phase-noise bias on 16-QAM AWGN."""
+    rng = np.random.default_rng(101)
+    bits = rng.integers(0, 2, size=20000 * 4, dtype=int)
+    tx_syms = demod.modulate_16qam(bits)
+    sigma = 0.04
+    noise = sigma * (rng.normal(size=len(tx_syms)) + 1j * rng.normal(size=len(tx_syms)))
+    rx_syms = tx_syms + noise
+
+    polar = diagnostics.compute_polar_evm(rx_syms, tx_syms)
+    assert abs(polar["phase_amplitude_ratio_db"]) < 0.6
+
