@@ -25,18 +25,18 @@ With **OptNET ML**, you can acquire, validate, compress, upload, demodulate, and
 
 ## Key Features
 
-- **Modulation-agnostic core (`common/`):** Shared dataset validation, filename metadata parsing, Error Vector Magnitude (EVM) computation, atomic CSV storage with automatic `.csv.bak` rotation, PRBS generation, and USRP USB auto-recovery reused cleanly by both QPSK and 16-QAM packages.
-- **Automated USRP capture with USB recovery:** Runs GNU Radio Companion (GRC) receivers sequentially with cooldown windows and software USB port resets (`ioctl(USBDEVFS_RESET)`) when Ettus/NI hardware throws transient `LookupError` failures.
-- **Self-contained dataset compression:** Packs raw `.complex64` captures into self-describing NumPy archives (`<capture_mode>_<technology>_<source>_<scenario>_<distance>.npz`) supporting `usrp_rx_gui`, `usrp_rx_headless`, and `usrp_rx_raw` capture modes.
-- **Attributed GITA uploads over SSH/rsync:** Transfers datasets to the shared `sofa` UNIX group on GITA with mandatory personal SSH identity (`-i` / `OPTNET_GITA_KEY`), automatic `upload_log.jsonl` auditing, and campus Wi-Fi port-block detection (`VisitanteUdeA` / `SoyUdeA`).
-- **Offline DSP & physical diagnostics:** FFT-accelerated time/phase synchronization, 4-rotation Bit Error Rate (BER) search, RMS/peak/best-window EVM, polar amplitude-vs-phase breakdown, error Power Spectral Density (PSD), 2D constellation density, and burst error profiles.
+- **Modulation-agnostic core (`common/`):** Shared dataset validation, filename metadata parsing, Error Vector Magnitude (EVM) computation, atomic CSV storage with automatic `.csv.bak` rotation, PRBS and deterministic SHAKE-256 CSPRNG TX bitstream generation (`common/generate_tx.py --mode csprng`) for ML anti-memorization, and scoped USRP USB auto-recovery shared by both QPSK and 16-QAM packages.
+- **Automated raw USRP acquisition & campaign workflow (`common/acquisition/`):** Run zero-config ad-hoc bursts (`pixi run capture-raw -o ...`) or full `experiment.toml` campaigns (`pixi run init-campaign` → `pixi run capture-raw -c ...` → `pixi run sync-readme`) with dual-backend capture (`python-uhd` primary + `gnuradio.uhd` fallback), live in-RAM QC (`RMS dBFS`, clipping, overflows, LO lock), typed retry exit codes, and dual-USRP-safe scoped USB resets (`ioctl(USBDEVFS_RESET)`).
+- **Streaming O(1)-RAM ZIP64 archival + external manifests:** Packs `.complex64` captures into uncompressed ZIP64 (`ZIP_STORED`) self-contained archives (`<capture_mode>_<technology>_<source>_<scenario>_<distance>.npz`) alongside external `<archive>.manifest.json` sidecars with SHA-256 checksums, folded `.meta.json` telemetry, `signal_domain`, and exact `data_byte_offset` offsets for O(1) `os.pread` ML slicing.
+- **Verified archive-only GITA uploads over SSH/rsync:** Uploads verified `.npz` + `.manifest.json` archives (plus campaign metadata/CSVs/README) to GITA's `sofa` UNIX group by default—excluding loose `.complex64` and per-capture `.meta.json` unless `--include-raw` is passed—with a pre-flight archive coverage guard, mandatory personal SSH identity (`-i` / `OPTNET_GITA_KEY`), `flock`-protected `upload_log.jsonl` auditing, and campus Wi-Fi port-block detection (`VisitanteUdeA` / `SoyUdeA`).
+- **Offline DSP & physical diagnostics:** FFT-accelerated time/phase synchronization, 4-rotation Bit Error Rate (BER) search, RMS/peak/best-window EVM, polar amplitude-vs-phase breakdown, error Power Spectral Density (PSD), 2D constellation density, burst error profiles, and a raw-mode guard preventing accidental 1-sps demodulation of `usrp_rx_raw` captures.
 
 ---
 
 ## Prerequisites
 
-- **Linux (x86_64)** with [Pixi](https://pixi.sh/) installed (manages Python `>=3.10`, NumPy, Pandas, Matplotlib, Seaborn, tqdm, and Pytest).
-- **For live USRP signal capture only:** GNU Radio 3.10+ with UHD and ZMQ blocks, plus a connected Ettus/NI USRP device.
+- **Linux (x86_64)** with [Pixi](https://pixi.sh/) installed (manages Python `>=3.11`, NumPy, SciPy, Pandas, Matplotlib, Seaborn, tqdm, and Pytest).
+- **For live USRP signal capture only:** System `python-uhd` and/or GNU Radio 3.10+ (`gnuradio.uhd`) accessible via `/usr/bin/python3` (auto-probed or overridden via `--uhd-python` / `OPTNET_UHD_PYTHON`), plus a connected Ettus/NI USRP device.
 - **For dataset uploads to GITA:** `rsync`, `ssh`, membership in the GITA `sofa` group, a personal SSH private key, a private `Host gita` alias in `~/.ssh/config`, and a **wired Ethernet** connection on campus.
 
 ---
@@ -63,9 +63,49 @@ Once `pixi run test` finishes with all tests passing, your local environment is 
 
 ## Usage & Core Workflows
 
-### 1. Inspect a Single Capture Instantly
+### 1. Acquire Raw USRP Bursts & Generate ML-Safe TX Bitstreams
 
-Verify constellation lock, delay, BER, and EVM on a single `.complex64` file before running a full batch:
+Capture raw oversampled I/Q bursts (`usrp_rx_raw`) either **ad-hoc** (no configuration file needed) or inside an optional `experiment.toml` **campaign** with automatic README inventory sync. Every capture writes a SigMF-aligned `.meta.json` sidecar, appends to `captures.jsonl`, and passes live in-RAM QC:
+
+```bash
+# Optional: generate a deterministic SHAKE-256 CSPRNG TX bitstream for ML anti-memorization
+# (also writes <output>.txmeta.json with SHA-256 and seed metadata)
+pixi run python3 -m common.generate_tx \
+    --mode csprng \
+    --num-bits 2097152 \
+    --seed 2026 \
+    --output qpsk_src/data/tx_csprng_2026.txt
+
+# Option A: zero-config ad-hoc raw capture (no experiment.toml required)
+pixi run capture-raw \
+    -o ./rof_qpsk/dfb/quick_check/0km \
+    --distance 0 \
+    --osnr 30.0 \
+    --freq 650 \
+    --usrp-args "serial=<RX_SERIAL>" \
+    --repeat 5
+
+# Option B: full campaign mode (experiment.toml saves typing and auto-fills README.md)
+pixi run init-campaign \
+    -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    --technology rof_qpsk \
+    --optical-source uspl \
+    --operator <your_gita_user>
+
+pixi run capture-raw \
+    -c rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    --distance 20 \
+    --osnr 28.5 \
+    --repeat 10
+
+pixi run sync-readme -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24
+```
+
+See [USRP Capture Hardware & Automatic Recovery](docs/usrp_capture_hardware.md) for dual-USRP bench safety, QC exit codes, and the host UHD/GNU Radio Python bridge.
+
+### 2. Inspect a Single Capture Instantly
+
+Verify constellation lock, delay, BER, and EVM on a single 1-sps `.complex64` file before running a full batch:
 
 ```bash
 # QPSK capture (saves temporary PNG to /tmp/ unless -o is provided)
@@ -79,24 +119,30 @@ pixi run check-signal-16qam path/to/capture.complex64 \
     -o /tmp/check_16qam.png
 ```
 
-### 2. Validate, Compress, and Upload a Dataset to GITA
+### 3. Validate, Archive, and Upload a Dataset to GITA
 
-Organize captures by technology and optical setup (`rof_qpsk/uspl/<experiment>/0km/`, `20km/`, etc.), then run a dry-run followed by the upload using your personal SSH key:
+Organize captures by technology and optical setup (`rof_qpsk/uspl/<experiment>/0km/`, `20km/`, etc.), then run a dry-run followed by archival and upload using your personal SSH key. By default, uploads transfer verified **`.npz` + `.manifest.json`** archives (plus campaign metadata/CSVs/README) and exclude loose `.complex64` and per-capture `.meta.json` files; pass `--include-raw` to opt in to raw files:
 
 ```bash
 # Validate distance folder layout
 pixi run validate-dataset -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24
 
-# Preview compression and rsync target without transferring
+# Dry-run: archive locally and preview the exact rsync target without transferring to GITA
 pixi run compress-and-upload \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
     -i ~/.ssh/id_ed25519_gita \
     --dry-run
 
-# Compress to self-contained .npz and upload (.npz + .complex64) to GITA
+# Archive in O(1) RAM to ZIP64 .npz + .manifest.json and upload verified archives to GITA
 pixi run compress-and-upload \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
     -i ~/.ssh/id_ed25519_gita
+
+# Opt-in: also include loose .complex64 and per-capture .meta.json files
+pixi run compress-and-upload \
+    -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    -i ~/.ssh/id_ed25519_gita \
+    --include-raw
 
 # On a shared lab PC, pass your GITA username explicitly for attribution
 pixi run compress-and-upload \
@@ -107,7 +153,7 @@ pixi run compress-and-upload \
 
 > **Campus Network Note:** `VisitanteUdeA` and `SoyUdeA` Wi-Fi networks block GITA's SSH port. The uploader automatically detects them and aborts early; switch to wired **Ethernet** before uploading.
 
-### 3. Batch Demodulation and Plotting
+### 4. Batch Demodulation and Plotting
 
 ```bash
 # Demodulate a QPSK dataset (writes results_<experiment>.csv with incremental backfill)
@@ -128,14 +174,17 @@ srun --partition=full-gpu ./run_qpsk_demodulation.sh \
 
 | Task | Command | Purpose |
 | :--- | :--- | :--- |
+| `init-campaign` | `pixi run init-campaign -d <dir>` | Scaffold a validated `experiment.toml` campaign configuration. |
+| `capture-raw` | `pixi run capture-raw -o <dir> --distance <km> --osnr <dB>` | Acquire raw `complex64` USRP bursts (`-o` ad-hoc or `-c` campaign) with in-RAM QC and scoped USB recovery. |
+| `sync-readme` | `pixi run sync-readme -d <dir>` | Populate the auto-generated dataset inventory and QC anomaly block in a campaign `README.md`. |
 | `check-signal` | `pixi run check-signal <file.complex64>` | Quick QPSK constellation, BER, and EVM check. |
 | `check-signal-16qam` | `pixi run check-signal-16qam <file.complex64>` | Quick 16-QAM constellation, BER, and EVM check. |
 | `validate-dataset` | `pixi run validate-dataset -d <dir>` | Verify distance subfolder structure (`0km`, `2km`, `20km`, ...). |
-| `compress-dataset` | `pixi run compress-dataset -d <dir>` | Compress `.complex64` files into self-contained `.npz` archives locally. |
-| `compress-and-upload` | `pixi run compress-and-upload -d <dir> -i <key>` | Compress and upload `.npz` + `.complex64` to GITA over SSH/rsync. |
-| `upload-dataset` | `pixi run upload-dataset -d <dir> -i <key>` | Upload an already-compressed dataset directly to GITA. |
-| `demodulate-qpsk` | `pixi run demodulate-qpsk -d <dir>` | Run full QPSK demodulation pipeline and write CSV metrics. |
-| `demodulate-16qam` | `pixi run demodulate-16qam -d <dir>` | Run full 16-QAM demodulation pipeline and write CSV metrics. |
+| `compress-dataset` | `pixi run compress-dataset -d <dir>` | Stream `.complex64` files in O(1) RAM into ZIP64 `ZIP_STORED` `.npz` archives + external `.manifest.json` sidecars. |
+| `compress-and-upload` | `pixi run compress-and-upload -d <dir> -i <key>` | Archive `.complex64` captures into `.npz` + `.manifest.json` and upload verified archives to GITA (archive-only by default; `--include-raw` opt-in). |
+| `upload-dataset` | `pixi run upload-dataset -d <dir> -i <key>` | Upload verified `.npz` + `.manifest.json` archives (plus campaign metadata/CSVs/README) to GITA with pre-flight coverage check (`--include-raw` opt-in). |
+| `demodulate-qpsk` | `pixi run demodulate-qpsk -d <dir>` | Run full QPSK demodulation pipeline and write CSV metrics (guards against `usrp_rx_raw`). |
+| `demodulate-16qam` | `pixi run demodulate-16qam -d <dir>` | Run full 16-QAM demodulation pipeline and write CSV metrics (guards against `usrp_rx_raw`). |
 | `plot-results` | `pixi run plot-results -d <dir>` | Generate BER/EVM curves with dispersion shading. |
 | `test` | `pixi run test` | Execute the full Pytest unit and integration test suite. |
 
@@ -149,19 +198,24 @@ optnet_ml/
 ├── pixi.toml                  # Reproducible dependencies and CLI tasks
 ├── run_qpsk_demodulation.sh   # Local and SLURM wrapper for GITA execution
 ├── common/                    # Modulation-agnostic shared package
-│   ├── cli.py                 # Unified CLI (validate, compress, upload)
-│   ├── compressor.py          # Self-contained NPZ archive builder
-│   ├── uploader.py            # GITA rsync/SSH uploader, Wi-Fi guard & audit log
+│   ├── cli.py                 # Unified dataset CLI (validate, compress, upload)
+│   ├── compressor.py          # Streaming O(1)-RAM ZIP64 ZIP_STORED NPZ + .manifest.json builder
+│   ├── uploader.py            # GITA rsync/SSH uploader, coverage guard, Wi-Fi guard & flock log
 │   ├── validation.py          # Distance folder validation and numeric sorting
-│   ├── metadata.py            # Regex metadata parser for signal filenames
+│   ├── metadata.py            # Regex metadata parser for signal filenames (OSNR/OTNR, SNR, etc.)
 │   ├── storage.py             # Atomic CSV persistence with .bak rotation
 │   ├── evm.py                 # RMS, dB, peak, and best-window EVM calculations
-│   ├── runner.py              # GRC execution runner with USRP USB ioctl reset
-│   └── generate_tx.py         # Maximal-length PRBS LFSR sequence generator
+│   ├── runner.py              # GRC/UHD subprocess runner with scoped USRP USB ioctl reset
+│   ├── generate_tx.py         # Maximal-length PRBS LFSR & deterministic SHAKE-256 CSPRNG generator
+│   └── acquisition/           # Raw USRP acquisition, QC, naming & campaign management
+│       ├── campaign.py        # Optional experiment.toml schema, snapshot, captures.jsonl & README sync
+│       ├── naming.py          # Collision-free _repNNN capture naming without parameter mutation
+│       ├── qc.py              # In-RAM burst QC metrics (RMS dBFS, clipping, DC offset, SHA-256)
+│       ├── uhd_worker.py      # Subprocess-isolated dual-backend (uhd / gr_uhd) raw I/Q worker
+│       └── cli.py             # Unified acquisition CLI (init-campaign, capture-raw, sync-readme)
 ├── qpsk_src/                  # QPSK demodulator, pipeline, plots, diagnostics & GRC flowgraphs
 ├── 16qam_src/                 # 16-QAM demodulator, pipeline, plots, diagnostics & GRC flowgraphs
 ├── tools/                     # Standalone offline DSP utilities
-├── utils/                     # Auxiliary plotting and conversion scripts
 ├── tests/                     # Automated unit and GNU Radio integration tests
 └── docs/                      # Detailed workflow, hardware, metrics, and diagnostics guides
 ```
@@ -176,17 +230,17 @@ Run the full test suite from the repository root:
 pixi run test
 ```
 
-The suite validates constellation geometry, modulation/demodulation round-trips, EVM math, atomic CSV backfill, self-contained NPZ compression, GITA uploader Wi-Fi/identity checks, USRP USB recovery, and end-to-end GNU Radio 16-QAM simulation (when GNU Radio is installed on the host).
+The suite validates constellation geometry, modulation/demodulation round-trips, EVM math, atomic CSV backfill, raw USRP acquisition naming/QC/campaign workflows, streaming ZIP64 NPZ + manifest archival, GITA uploader archive-coverage and Wi-Fi/identity checks, scoped USRP USB recovery, and end-to-end GNU Radio 16-QAM simulation (when GNU Radio is installed on the host).
 
 ---
 
 ## Documentation
 
-- **[Dataset Naming, Compression, and GITA Upload Workflow](docs/gita_datasets_workflow.md)** — Private SSH setup, `sofa` group permissions, self-contained NPZ naming rules, shared lab PC upload examples, `upload_log.jsonl` auditing, and `rclone-bisync` maintenance.
-- **[Experiment README & Experimental Design Template](docs/experiment_readme_template.md)** — Standard per-campaign README format with Mermaid optical/RF bench schematic, operationalized variables, bias control, replication, and uncertainty reporting.
+- **[USRP Capture Hardware & Automatic Recovery](docs/usrp_capture_hardware.md)** — Lab runbook for zero-config ad-hoc (`capture-raw -o`) and campaign (`init-campaign` / `capture-raw -c` / `sync-readme`) acquisition, live QC alerts, typed exit codes, dual-USRP bench safety, host UHD/GNU Radio Python bridge, and ML-safe CSPRNG TX generation.
+- **[Dataset Naming, Compression, and GITA Upload Workflow](docs/gita_datasets_workflow.md)** — Private SSH setup, `sofa` group permissions, streaming ZIP64 `.npz` + `.manifest.json` format, archive-only upload defaults (`--include-raw` opt-in), pre-flight coverage guard, raw-mode demodulation guard, `flock`-protected `upload_log.jsonl`, and `rclone-bisync` maintenance.
+- **[Experiment README & Experimental Design Template](docs/experiment_readme_template.md)** — Standard per-campaign README format with Mermaid optical/RF bench schematic, operationalized variables, bias control, replication, uncertainty reporting, and `sync-readme` auto-inventory markers.
 - **[Advanced Channel Diagnostics Guide](docs/channel_diagnostics.md)** — Physical interpretation of BER vs. theoretical AWGN EVM, polar amplitude/phase EVM decomposition, error PSD, 2D constellation density, and error burst profiles.
 - **[CSV Metrics & Backfill Reference](docs/csv_metrics_reference.md)** — Exact schema, units, and incremental backfill semantics for `results_*.csv`.
-- **[USRP Capture Hardware & Auto-Recovery](docs/usrp_capture_hardware.md)** — Automated multi-capture loops (`--repeat`, `--cooldown`) and software USB reset via `ioctl(USBDEVFS_RESET)`.
 - **Package-specific guides:** [`qpsk_src/README.md`](qpsk_src/README.md) · [`16qam_src/README.md`](16qam_src/README.md)
 
 ---

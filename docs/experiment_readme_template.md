@@ -128,11 +128,23 @@ flowchart LR
 
 ---
 
-## 5. Dataset Inventory & Observed Telemetry
+## 5. Dataset Inventory & Anomalies
 
-| Distance | Self-Contained NPZ Archive | Captures in NPZ | Raw `.complex64` | OSNR / OTNR Range (dB) | Measured SNR Range (dB) |
-| :--- | :--- | ---: | ---: | :--- | :--- |
-| `0km` | `usrp_rx_gui_<slug>_0km.npz` | `0` | `0` | `TODO` | `TODO` |
+> **Auto-Sync Note:** Run `pixi run sync-readme -d <campaign_dir>` (or pass `--sync-readme` to `pixi run capture-raw`) to populate the inventory table and QC anomaly log below automatically from `experiment.toml` + `captures.jsonl` (or `*.manifest.json`). All manual notes written outside the demarcated markers are preserved across updates.
+
+<!-- OPTNET:AUTO-INVENTORY:START -->
+## Automated Dataset Inventory
+
+- **Campaign:** `<experiment_id>`
+
+| Distance | Captures | OSNR/OTNR Range (dB) | Overflows (burst) | Clipped (>1%) | LO Unlocked | Median RMS (dBFS) |
+| :--- | ---: | :--- | ---: | ---: | ---: | ---: |
+| `0km` | 0 | N/A | 0 | 0 | 0 | N/A |
+
+### Anomalies
+
+- None detected.
+<!-- OPTNET:AUTO-INVENTORY:END -->
 
 - **Results CSV:** `results_<experiment_id>.csv`
-- **Known Anomalies / Exclusions:** `TODO: Document discarded captures, saturation regimes, or hardware resets.`
+- **Manual Notes / Exclusions:** `TODO: Document discarded captures, saturation regimes, or hardware resets not captured in automated logs.`
