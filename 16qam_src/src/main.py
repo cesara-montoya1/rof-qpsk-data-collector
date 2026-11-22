@@ -5,28 +5,31 @@ import logging
 import os
 import sys
 import time
+from typing import Optional, Sequence
+
 import numpy as np
 
 try:
-    from .runner import run_grc_capture_with_retry
     from .file_manager import get_unique_filepath, move_output_file
+    from .runner import extract_serial_from_usrp_args, run_grc_capture_with_retry
 except ImportError:
-    from runner import run_grc_capture_with_retry
     from file_manager import get_unique_filepath, move_output_file
+    from runner import extract_serial_from_usrp_args, run_grc_capture_with_retry
 
-# Ensure logs directory exists before configuring FileHandler
-os.makedirs("./logs", exist_ok=True)
-
-# Configuration for Logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler("./logs/experiment.log"),
-    ],
-)
 logger = logging.getLogger(__name__)
+
+
+def _configure_logging() -> None:
+    """Configure console and file logging when executed as a CLI."""
+    os.makedirs("./logs", exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        handlers=[
+            logging.StreamHandler(sys.stdout),
+            logging.FileHandler("./logs/experiment.log"),
+        ],
+    )
 
 
 def capture_single(args, freq_hz: float, grc_path: str) -> bool:
@@ -34,6 +37,10 @@ def capture_single(args, freq_hz: float, grc_path: str) -> bool:
     rx_dir = os.path.dirname(os.path.abspath(args.file_rx))
     if rx_dir:
         os.makedirs(rx_dir, exist_ok=True)
+
+    max_sample_rate = float(getattr(args, "max_sample_rate", 15.0))
+    usrp_args = getattr(args, "usrp_args", "") or ""
+    gain = getattr(args, "gain", None)
 
     cmd = [
         "python3",
@@ -48,11 +55,15 @@ def capture_single(args, freq_hz: float, grc_path: str) -> bool:
         str(args.samp_sym),
         "--zmq-addr",
         args.zmq_addr,
+        "--max-sample-rate",
+        str(max_sample_rate * 1e6),
     ]
-    if getattr(args, "usrp_args", ""):
-        cmd.extend(["--args", args.usrp_args])
-    if getattr(args, "max_sample_rate", 15.0) != 15.0:
-        cmd.extend(["--max-sample-rate", str(args.max_sample_rate * 1e6)])
+    if usrp_args:
+        cmd.extend(["--args", usrp_args])
+    if gain is not None:
+        cmd.extend(["--gain", str(gain)])
+
+    target_serial = extract_serial_from_usrp_args(usrp_args)
 
     logger.info(f"Executing Capture | Freq: {args.freq} MHz | P: {args.power} dBm")
 
@@ -61,6 +72,7 @@ def capture_single(args, freq_hz: float, grc_path: str) -> bool:
         num_samples=args.samples,
         max_retries=args.retries,
         cooldown_seconds=args.cooldown,
+        target_serial=target_serial,
     )
 
     if snr_samples:
@@ -75,11 +87,19 @@ def capture_single(args, freq_hz: float, grc_path: str) -> bool:
                 "freq": freq_hz,
                 "samp_rate_div": args.samp_rate_div,
                 "samp_sym": args.samp_sym,
-                "max_sample_rate": args.max_sample_rate * 1e6,
+                "max_sample_rate": max_sample_rate * 1e6,
             }
             final_path = get_unique_filepath(args.move, params, avg_snr)
-            if final_path:
-                move_output_file(args.file_rx, final_path)
+            if not final_path:
+                logger.error("Failed to determine destination path in %s.", args.move)
+                return False
+            if not move_output_file(args.file_rx, final_path):
+                logger.error(
+                    "Capture succeeded but failed to move output file %s -> %s.",
+                    args.file_rx,
+                    final_path,
+                )
+                return False
         else:
             logger.info(f"Move not requested. Raw file remains at: {args.file_rx}")
         return True
@@ -88,7 +108,9 @@ def capture_single(args, freq_hz: float, grc_path: str) -> bool:
         return False
 
 
-def main():
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    _configure_logging()
+
     parser = argparse.ArgumentParser(
         description="RoF Automated 16-QAM Experiment Orchestrator with USRP Auto-Recovery"
     )
@@ -96,10 +118,10 @@ def main():
     # Metadata
     parser.add_argument("--osnr", type=float, required=True, help="OSNR in dB")
     parser.add_argument(
-        "--distance", type=int, required=True, help="Fiber distance in km"
+        "--distance", type=float, required=True, help="Fiber distance in km"
     )
     parser.add_argument(
-        "--power", type=int, required=True, help="Optical launch power in dBm"
+        "--power", type=float, required=True, help="Optical launch power in dBm"
     )
     parser.add_argument(
         "--samples", type=int, default=30, help="Samples for SNR averaging"
@@ -146,6 +168,12 @@ def main():
     )
     parser.add_argument("--samp-sym", type=int, default=16, help="Samples per symbol")
     parser.add_argument(
+        "--gain",
+        type=float,
+        default=None,
+        help="Optional RX gain in dB (forwarded to GRC script when provided)",
+    )
+    parser.add_argument(
         "--file-rx",
         type=str,
         default="./data/16qam.complex64",
@@ -155,7 +183,10 @@ def main():
         "--zmq-addr", type=str, default="tcp://0.0.0.0:18305", help="ZMQ source address"
     )
     parser.add_argument(
-        "--usrp-args", type=str, default="", help="Optional device args for USRP (e.g. serial=...)"
+        "--usrp-args",
+        type=str,
+        default="",
+        help="Optional device args for USRP (e.g. serial=...)",
     )
     parser.add_argument(
         "--grc-script",
@@ -164,7 +195,7 @@ def main():
         help="Optional path to custom compiled GRC RX python script (e.g. 16qam_src/grc/16qam_rx_burst.py)",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Locate 16qam_rx.py robustly (or use explicit --grc-script)
     if args.grc_script:
