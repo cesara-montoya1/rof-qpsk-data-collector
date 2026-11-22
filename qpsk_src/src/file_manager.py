@@ -1,48 +1,50 @@
+import logging
 import os
 import shutil
-import logging
+
+from common.acquisition.naming import format_p_float
 
 logger = logging.getLogger(__name__)
 
 
 def get_unique_filepath(out_dir, params, avg_snr):
     """
-    Generates a unique filename including OSNR, Frequency, and Mbps.
-    Mbps is calculated from samp_rate_div and samp_sym.
+    Generates a unique filename including OSNR, Frequency, and Mbps for QPSK (2 bits/sym).
+    Mbps is calculated from max_sample_rate, samp_rate_div, and samp_sym.
+    Collisions are resolved with deterministic _repNNN suffixes without mutating SNR.
     """
-    if not os.path.exists(out_dir):
-        os.makedirs(out_dir)
+    os.makedirs(out_dir, exist_ok=True)
 
     # 1. Basic formatting
-    osnr_p = f"{params['osnr']:.2f}".replace(".", "p")
-    freq_mhz = int(params["freq"] / 1e6)
+    power_p = format_p_float(params["power"])
+    dist_p = format_p_float(params["dist"])
+    osnr_p = format_p_float(params["osnr"], fixed_decimals=2)
+    freq_mhz = format_p_float(params["freq"] / 1e6)
 
-    # 2. Mbps Calculation: (15MHz / div / samp_sym) * 2 bits
-    max_samp_rate = 15.0
+    # 2. Mbps Calculation: (max_samp_rate / div / samp_sym) * 2 bits/symbol
+    max_samp_rate = params.get("max_sample_rate", 15e6) / 1e6
     mbps_val = (max_samp_rate / (params["samp_rate_div"] * params["samp_sym"])) * 2
-    mbps_p = f"{mbps_val:.2f}".replace(".", "p")
+    mbps_p = format_p_float(mbps_val, fixed_decimals=2)
+    snr_p = format_p_float(avg_snr, fixed_decimals=2)
 
-    adjustments = [0.0, 0.01, -0.01, 0.02, -0.02, 0.03, -0.03]
+    # Comprehensive filename: rof_0dBm_20km_osnr25p50dB_650mhz_1p88mbps_snr22p40dB.complex64
+    stem = (
+        f"rof_{power_p}dBm_{dist_p}km_"
+        f"osnr{osnr_p}dB_{freq_mhz}mhz_{mbps_p}mbps_snr{snr_p}dB"
+    )
+    base_path = os.path.join(out_dir, f"{stem}.complex64")
+    if not os.path.exists(base_path):
+        return base_path
 
-    for adj in adjustments:
-        current_snr = avg_snr + adj
-        snr_p = f"{current_snr:.2f}".replace(".", "p")
-
-        # Comprehensive filename: rof_0dBm_20km_osnr25p50dB_650mhz_1p88mbps_snr22p40dB.complex64
-        filename = (
-            f"rof_{params['power']}dBm_{params['dist']}km_"
-            f"osnr{osnr_p}dB_{freq_mhz}mhz_{mbps_p}mbps_snr{snr_p}dB.complex64"
-        )
-        full_path = os.path.join(out_dir, filename)
-
-        if not os.path.exists(full_path):
-            if adj != 0:
-                logger.warning(f"Collision avoidance: SNR adjusted by {adj:+.2f} dB")
-            return full_path
-
-        logger.warning(f"File exists: {filename}. Retrying with adjustment...")
-
-    return None
+    logger.warning(
+        f"File exists: {stem}.complex64. Resolving collision with _repNNN suffix..."
+    )
+    rep = 2
+    while True:
+        candidate = os.path.join(out_dir, f"{stem}_rep{rep:03d}.complex64")
+        if not os.path.exists(candidate):
+            return candidate
+        rep += 1
 
 
 def move_output_file(src, dest):
