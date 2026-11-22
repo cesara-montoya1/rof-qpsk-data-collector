@@ -57,3 +57,35 @@ def test_parse_filename_metadata_fallback():
     assert meta["osnr_db"] is None or np.isnan(meta["osnr_db"])
     assert meta["snr_db"] == pytest.approx(3.38)
 
+
+def test_parse_filename_metadata_negative_snr_and_otnr():
+    """Verify negative SNR/OSNR values and OTNR alias are parsed without colliding with SNR."""
+    fn_neg_snr = "rof_0dBm_20km_osnr18p50dB_650mhz_61p44mbps_snr-2p35dB.complex64"
+    meta_neg_snr = parse_filename_metadata(fn_neg_snr)
+    assert meta_neg_snr["osnr_db"] == pytest.approx(18.50)
+    assert meta_neg_snr["snr_db"] == pytest.approx(-2.35)
+
+    fn_otnr_neg = "rof_-3dBm_50km_otnr-1p75dB_900mhz_15mbps_snr-0.50dB.complex64"
+    meta_otnr = parse_filename_metadata(fn_otnr_neg)
+    assert meta_otnr["launch_power_dbm"] == pytest.approx(-3.0)
+    assert meta_otnr["distance_km"] == pytest.approx(50.0)
+    assert meta_otnr["osnr_db"] == pytest.approx(-1.75)
+    assert meta_otnr["snr_db"] == pytest.approx(-0.50)
+    assert meta_otnr["freq_mhz"] == pytest.approx(900.0)
+    assert meta_otnr["bitrate_mbps"] == pytest.approx(15.0)
+
+    fn_otnr_upper = "rof_0dBm_10km_OTNR24.25dB_650mhz_61p44mbps_snr-4dB.complex64"
+    meta_upper = parse_filename_metadata(fn_otnr_upper)
+    assert meta_upper["osnr_db"] == pytest.approx(24.25)
+    assert meta_upper["snr_db"] == pytest.approx(-4.0)
+
+    fn_only_otnr = "rof_0dBm_10km_otnr20p0dB_650mhz_15mbps.complex64"
+    meta_only_otnr = parse_filename_metadata(fn_only_otnr, fallback_on_missing=True)
+    assert meta_only_otnr["osnr_db"] == pytest.approx(20.0)
+    assert np.isnan(meta_only_otnr["snr_db"])
+
+    fn_tsnr_guard = "rof_0dBm_10km_osnr20p0dB_650mhz_15mbps_tsnr5p0dB.complex64"
+    meta_tsnr_guard = parse_filename_metadata(fn_tsnr_guard, fallback_on_missing=True)
+    assert meta_tsnr_guard["osnr_db"] == pytest.approx(20.0)
+    assert np.isnan(meta_tsnr_guard["snr_db"])
+

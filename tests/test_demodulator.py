@@ -7,8 +7,10 @@ from qpsk_src.demodulator import (
     modulate_qpsk,
     demodulate_qpsk,
     sync_signals,
+    sync_signals_periodic,
     process_signal,
 )
+from qpsk_src.pipeline import load_tx_reference
 
 
 def test_modulate_demodulate_roundtrip():
@@ -106,4 +108,93 @@ def test_process_signal_with_evm_options():
     assert res["evm_best_rms_pct"] < res["evm_rms_pct"]
     assert res["evm_delta_rms_pct"] > 0
     assert res["best_window_start"] is not None
+
+
+def test_sync_signals_periodic_evaluates_full_multi_period_burst():
+    """Verify sync_signals_periodic aligns full multi-period and wrapped sub-period bursts."""
+    empty_tx, empty_rx, empty_phase = sync_signals_periodic(
+        np.array([], dtype=np.complex128), np.array([1 + 1j], dtype=np.complex128)
+    )
+    assert len(empty_tx) == 0 and len(empty_rx) == 0 and empty_phase == 0
+
+    empty_tx2, empty_rx2, empty_phase2 = sync_signals_periodic(
+        np.array([1 + 1j], dtype=np.complex128), np.array([], dtype=np.complex128)
+    )
+    assert len(empty_tx2) == 0 and len(empty_rx2) == 0 and empty_phase2 == 0
+
+    rng = np.random.default_rng(42)
+    tx_bits = rng.integers(0, 2, size=2000, dtype=int)
+    tx_period = modulate_qpsk(tx_bits)  # 1000 symbols
+
+    # Case 1: Multi-period burst (len(rx) > len(tx_period)) with 90-degree phase shift
+    start_phase = 317
+    n_rx = 2600
+    rot = 1j
+    indices = (np.arange(n_rx, dtype=np.int64) + start_phase) % len(tx_period)
+    rx_multi = tx_period[indices] * rot
+
+    tx_s, rx_s, detected_phase = sync_signals_periodic(tx_period, rx_multi)
+    assert detected_phase == start_phase
+    assert len(tx_s) == n_rx and len(rx_s) == n_rx
+    np.testing.assert_allclose(tx_s * rot, rx_s, atol=1e-9)
+
+    res_clean = process_signal(tx_period, rx_multi, periodic_tx=True)
+    assert res_clean["ber"] == 0.0
+    assert res_clean["detected_delay"] == start_phase
+    assert res_clean["phase_rotation"] == -1j
+    assert res_clean["evm_rms_pct"] < 1e-6
+
+    # Inject errors strictly beyond the first period to verify full-burst BER evaluation
+    rx_err = rx_multi.copy()
+    rx_err[2000:2100] = -rx_err[2000:2100]
+    res_err = process_signal(tx_period, rx_err, periodic_tx=True)
+    # Negating a QPSK symbol in qpsk_src flips bit 0 while preserving bit 1 (1 bit error/symbol)
+    assert res_err["ber"] == pytest.approx(100.0 / (2 * n_rx))
+    assert res_err["detected_delay"] == start_phase
+
+    # Case 2: Sub-period burst (len(rx) < len(tx_period)) wrapping past end of tx_period
+    wrap_phase = 850
+    n_sub = 350
+    sub_indices = (np.arange(n_sub, dtype=np.int64) + wrap_phase) % len(tx_period)
+    rx_sub = tx_period[sub_indices] * (-1j)
+
+    tx_sub_s, rx_sub_s, detected_sub_phase = sync_signals_periodic(tx_period, rx_sub)
+    assert detected_sub_phase == wrap_phase
+    assert len(tx_sub_s) == n_sub and len(rx_sub_s) == n_sub
+    np.testing.assert_allclose(tx_sub_s * (-1j), rx_sub_s, atol=1e-9)
+
+    res_sub = process_signal(tx_period, rx_sub, periodic_tx=True)
+    assert res_sub["ber"] == 0.0
+    assert res_sub["detected_delay"] == wrap_phase
+    assert res_sub["phase_rotation"] == 1j
+
+
+def test_qpsk_load_tx_reference_odd_bit_length_tiles_exact_period(tmp_path):
+    """Verify QPSK TX reference tiles odd-length bitstreams to cover both 2-bit alignments."""
+    # Even bit length: no tiling (64 bits -> 32 symbols)
+    p_even = tmp_path / "tx_even.txt"
+    p_even.write_text("00011011" * 8, encoding="utf-8")
+    syms_even = load_tx_reference(p_even)
+    assert len(syms_even) == 32
+
+    # Odd PRBS length (127 bits -> gcd(127, 2) = 1 -> 2x tiled -> 254 bits -> 127 symbols)
+    rng = np.random.default_rng(127)
+    raw_bits = rng.integers(0, 2, size=127, dtype=int)
+    prbs_str = "".join(str(b) for b in raw_bits)
+    p_odd = tmp_path / "tx_odd.txt"
+    p_odd.write_text(prbs_str, encoding="utf-8")
+
+    syms_odd = load_tx_reference(p_odd)
+    assert len(syms_odd) == 127
+    decoded_ref_bits = "".join(str(b) for b in demodulate_qpsk(syms_odd))
+    assert decoded_ref_bits == (prbs_str * 2)
+
+    # Continuous periodic transmission spanning multiple odd-PRBS wrap-arounds must yield BER == 0
+    stream_bits = np.tile(raw_bits, 6)
+    stream_syms = modulate_qpsk(stream_bits)  # 381 symbols = 3 exact periods of syms_odd
+    rx_offset = 73
+    rx_stream = stream_syms[rx_offset:]
+    res = process_signal(syms_odd, rx_stream, periodic_tx=True)
+    assert res["ber"] == 0.0
+    assert res["detected_delay"] == rx_offset
 

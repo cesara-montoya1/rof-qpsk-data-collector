@@ -67,8 +67,8 @@ def parse_filename_metadata(
     return {
         "launch_power_dbm": extract_value(r"(-?\d+(?:[pP]\d+)?)dBm", name, default=default_val),
         "distance_km": extract_value(r"(\d+(?:[pP]\d+)?)km", name, default=default_val),
-        "osnr_db": extract_value(r"osnr(\d+(?:[pP\.]\d+)?)dB", name, default=default_val),
-        "snr_db": extract_value(r"(?<![oO])snr(\d+(?:[pP\.]\d+)?)dB", name, default=default_val),
+        "osnr_db": extract_value(r"(?:osnr|otnr)(-?\d+(?:[pP\.]\d+)?)dB", name, default=default_val),
+        "snr_db": extract_value(r"(?<![oOtT])snr(-?\d+(?:[pP\.]\d+)?)dB", name, default=default_val),
         "freq_mhz": extract_value(r"(\d+(?:[pP]\d+)?)mhz", name, default=default_val),
         "bitrate_mbps": extract_value(r"(\d+(?:[pP]\d+)?)mbps", name, default=default_val),
     }

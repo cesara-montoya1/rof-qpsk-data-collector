@@ -106,7 +106,7 @@ def run_pipeline(
         if npz_path is None or not npz_path.exists():
             continue
 
-        with np.load(npz_path, allow_pickle=True) as npz_data:
+        with np.load(npz_path, allow_pickle=False) as npz_data:
             for filename in npz_data.files:
                 existing_rec = existing_records_by_name.get(filename)
 
@@ -119,6 +119,7 @@ def run_pipeline(
                     rx_signal,
                     skip_initial_symbols=skip_initial_symbols,
                     best_window_symbols=best_window_symbols,
+                    periodic_tx=True,
                 )
 
                 if existing_rec is not None:

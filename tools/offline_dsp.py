@@ -21,16 +21,24 @@ from gnuradio.filter import firdes
 
 def _build_constellation(mod: str):
     if mod == "qpsk":
-        pts = [0.707 + 0.707j, -0.707 + 0.707j, -0.707 - 0.707j, 0.707 - 0.707j]
+        inv_s2 = float(1.0 / np.sqrt(2.0))
+        pts = [
+            inv_s2 + 1j * inv_s2,
+            -inv_s2 + 1j * inv_s2,
+            -inv_s2 - 1j * inv_s2,
+            inv_s2 - 1j * inv_s2,
+        ]
         return digital.constellation_rect(
             pts, [0, 1, 2, 3], 4, 2, 2, 1, 1
         ).base()
     if mod == "16qam":
         demod_16 = importlib.import_module("16qam_src.demodulator")
         pts = [complex(z) for z in demod_16.QAM16_CONSTELLATION]
-        return digital.constellation_calcdist(
+        c16 = digital.constellation_calcdist(
             pts, list(range(16)), 4, 1, digital.constellation.POWER_NORMALIZATION
-        ).base()
+        )
+        c16.set_npwr(1.0)
+        return c16.base()
     raise ValueError(f"Unsupported modulation: {mod}")
 
 
@@ -44,7 +52,7 @@ def recover_symbols_offline(
     """Runs offline GNU Radio DSP chain on a raw complex64 I/Q file."""
     const_obj = _build_constellation(mod)
     rrc_taps = firdes.root_raised_cosine(
-        1.0, samp_rate, samp_rate / samp_sym, beta, 11 * samp_sym
+        1.0, samp_rate, samp_rate / samp_sym, beta, 11 * samp_sym + 1
     )
 
     raw_iq = np.fromfile(raw_iq_path, dtype=np.complex64)
@@ -57,7 +65,7 @@ def recover_symbols_offline(
         raw_iq = (raw_iq / rms).astype(np.complex64)
 
     tb = gr.top_block()
-    src = blocks.vector_source_c(raw_iq.tolist(), False)
+    src = blocks.vector_source_c(np.ascontiguousarray(raw_iq, dtype=np.complex64), False)
     rx_filt = gr_filter.freq_xlating_fir_filter_ccf(1, rrc_taps, 0, samp_rate)
     agc = analog.agc2_cc(1e-3, 1e-3, 1.0, 1.0)
     symsync = digital.symbol_sync_cc(
@@ -73,7 +81,8 @@ def recover_symbols_offline(
         64,
         [],
     )
-    eq_alg = digital.adaptive_algorithm_cma(const_obj, 0.0001, 1).base()
+    cma_modulus = 1.0 if mod == "qpsk" else 1.32
+    eq_alg = digital.adaptive_algorithm_cma(const_obj, 0.0001, cma_modulus).base()
     eq = digital.linear_equalizer(15, 2, eq_alg, True, [], "corr_est")
     snk = blocks.vector_sink_c()
 
@@ -132,6 +141,7 @@ def run_offline_dsp(
         symbols,
         skip_initial_symbols=skip_initial_symbols,
         best_window_symbols=best_window_symbols,
+        periodic_tx=True,
     )
     metrics["num_recovered_symbols"] = int(len(symbols))
     return metrics

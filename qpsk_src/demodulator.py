@@ -158,11 +158,52 @@ def sync_signals_complex(
     return tx_sync, rx_sync, delay
 
 
+def sync_signals_periodic(
+    tx_period: np.ndarray, rx: np.ndarray, eps: float = 1e-9
+) -> Tuple[np.ndarray, np.ndarray, int]:
+    """
+    Synchronizes a continuously repeating periodic TX sequence against an arbitrary-length
+    RX burst using circular FFT cross-correlation magnitude, aligning every RX sample.
+
+    Args:
+        tx_period: 1D complex array representing one full period of transmitted symbols.
+        rx: 1D complex array representing received signal samples.
+        eps: Epsilon parameter for numerical stability during normalization.
+
+    Returns:
+        Tuple of (tx_sync, rx_sync, start_phase) where len(tx_sync) == len(rx_sync) == len(rx)
+        and start_phase is the symbol index in [0, len(tx_period)) aligning rx[0] to tx_period.
+    """
+    n_tx, n_rx = len(tx_period), len(rx)
+    if n_tx == 0 or n_rx == 0:
+        return np.array([], dtype=np.complex128), np.array([], dtype=np.complex128), 0
+
+    tx_norm = (tx_period - np.mean(tx_period)) / (np.std(tx_period) + eps)
+
+    if n_rx >= n_tx:
+        rx_seg = rx[:n_tx]
+        rx_norm = (rx_seg - np.mean(rx_seg)) / (np.std(rx_seg) + eps)
+        corr = np.fft.ifft(np.fft.fft(tx_norm) * np.conj(np.fft.fft(rx_norm)))
+        start_phase = int(np.argmax(np.abs(corr)))
+    else:
+        rx_norm = (rx - np.mean(rx)) / (np.std(rx) + eps)
+        tx_double = np.concatenate([tx_norm, tx_norm])
+        fft_len = 1 << (len(tx_double) + n_rx - 1).bit_length()
+        corr_fft = np.fft.ifft(
+            np.fft.fft(tx_double, fft_len) * np.conj(np.fft.fft(rx_norm, fft_len))
+        )
+        start_phase = int(np.argmax(np.abs(corr_fft[:n_tx])))
+
+    indices = (np.arange(n_rx, dtype=np.int64) + start_phase) % n_tx
+    return tx_period[indices], rx, start_phase
+
+
 def process_signal(
     tx_ref: np.ndarray,
     rx_signal: np.ndarray,
     skip_initial_symbols: int = 0,
     best_window_symbols: Optional[int] = None,
+    periodic_tx: bool = False,
 ) -> Dict[str, Any]:
     """
     Finds the optimal delay and phase rotation (1, 1j, -1, -1j) producing
@@ -173,6 +214,8 @@ def process_signal(
         rx_signal: 1D complex array of received signal samples.
         skip_initial_symbols: Number of initial symbols to ignore to allow equalizer/PLL/AGC warm-up.
         best_window_symbols: Optional contiguous block size (M) to find the lowest-noise EVM window.
+        periodic_tx: If True, treat tx_ref as a continuously repeating periodic sequence and align
+            the full RX burst via sync_signals_periodic; otherwise use finite-burst sync_signals_complex.
 
     Returns:
         Dict containing:
@@ -210,7 +253,10 @@ def process_signal(
             "best_window_start": None,
         }
 
-    tx_s, rx_s, delay = sync_signals_complex(tx_ref, rx_signal)
+    if periodic_tx:
+        tx_s, rx_s, delay = sync_signals_periodic(tx_ref, rx_signal)
+    else:
+        tx_s, rx_s, delay = sync_signals_complex(tx_ref, rx_signal)
     b_ref = demodulate_qpsk(tx_s)
     n_ref = len(b_ref)
     bit_skip = 2 * max(0, int(skip_initial_symbols))

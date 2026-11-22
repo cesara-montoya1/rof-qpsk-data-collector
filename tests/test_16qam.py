@@ -391,3 +391,58 @@ def test_16qam_polar_evm_isotropic_awgn_unbiased():
     polar = diagnostics.compute_polar_evm(rx_syms, tx_syms)
     assert abs(polar["phase_amplitude_ratio_db"]) < 0.6
 
+
+def test_16qam_sync_signals_periodic_full_burst():
+    """Verify 16-QAM periodic sync aligns full multi-period and wrapped sub-period bursts."""
+    empty_tx, empty_rx, empty_phase = demod.sync_signals_periodic(
+        np.array([], dtype=np.complex128), np.array([1 + 1j], dtype=np.complex128)
+    )
+    assert len(empty_tx) == 0 and len(empty_rx) == 0 and empty_phase == 0
+
+    rng = np.random.default_rng(2026)
+    tx_bits = rng.integers(0, 2, size=4000, dtype=int)
+    tx_period = demod.modulate_16qam(tx_bits)  # 1000 symbols
+
+    # Case 1: Multi-period burst (len(rx) > len(tx_period)) with rotation and scaling
+    start_phase = 423
+    n_rx = 2750
+    rot = -1j
+    scale = 0.35
+    indices = (np.arange(n_rx, dtype=np.int64) + start_phase) % len(tx_period)
+    rx_multi = tx_period[indices] * (scale * rot)
+
+    tx_s, rx_s, detected_phase = demod.sync_signals_periodic(tx_period, rx_multi)
+    assert detected_phase == start_phase
+    assert len(tx_s) == n_rx and len(rx_s) == n_rx
+    np.testing.assert_allclose(tx_s * (scale * rot), rx_s, atol=1e-9)
+
+    res_clean = demod.process_signal(tx_period, rx_multi, periodic_tx=True)
+    assert res_clean["ber"] == 0.0
+    assert res_clean["detected_delay"] == start_phase
+    assert res_clean["phase_rotation"] == 1j
+    assert res_clean["evm_rms_pct"] < 1e-6
+
+    # Inject errors strictly beyond the first period to confirm full-burst evaluation
+    rx_with_late_errors = rx_multi.copy()
+    rx_with_late_errors[2200:2250] = -rx_with_late_errors[2200:2250]
+    res_err = demod.process_signal(tx_period, rx_with_late_errors, periodic_tx=True)
+    # Negating a 16-QAM symbol flips both I/Q sign bits (2 of 4 bits per symbol)
+    assert res_err["ber"] == pytest.approx((50 * 2) / (4 * n_rx))
+    assert res_err["detected_delay"] == start_phase
+
+    # Case 2: Sub-period burst (len(rx) < len(tx_period)) wrapping past end of tx_period
+    wrap_phase = 880
+    n_sub = 300
+    sub_indices = (np.arange(n_sub, dtype=np.int64) + wrap_phase) % len(tx_period)
+    rx_sub = tx_period[sub_indices] * (2.5 * 1j)
+
+    tx_sub_s, rx_sub_s, detected_sub_phase = demod.sync_signals_periodic(tx_period, rx_sub)
+    assert detected_sub_phase == wrap_phase
+    assert len(tx_sub_s) == n_sub and len(rx_sub_s) == n_sub
+    np.testing.assert_allclose(tx_sub_s * (2.5 * 1j), rx_sub_s, atol=1e-9)
+
+    res_sub = demod.process_signal(tx_period, rx_sub, periodic_tx=True)
+    assert res_sub["ber"] == 0.0
+    assert res_sub["detected_delay"] == wrap_phase
+    assert res_sub["phase_rotation"] == -1j
+

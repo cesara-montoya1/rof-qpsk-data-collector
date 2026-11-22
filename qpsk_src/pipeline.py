@@ -1,5 +1,6 @@
 """Pipeline orchestrator for QPSK signal demodulation and results logging."""
 
+import math
 from pathlib import Path
 from typing import Any, Dict, Optional
 import numpy as np
@@ -14,6 +15,10 @@ from .validation import validate_dataset_dir
 def load_tx_reference(tx_ref_path: Path | str) -> np.ndarray:
     """
     Loads TX reference bit string from file and converts it into complex QPSK symbols.
+
+    If the bit sequence length is not divisible by 2 (e.g., standard $2^n - 1$ PRBS),
+    it is repeated `2 // gcd(len(bits), 2)` times so that both 2-bit symbol alignments
+    across wrap-around boundaries are represented.
 
     Args:
         tx_ref_path: Path to the reference TX file (e.g. tx.txt).
@@ -30,6 +35,11 @@ def load_tx_reference(tx_ref_path: Path | str) -> np.ndarray:
 
     bit_str = path.read_text(encoding="utf-8").replace("\n", "").strip()
     bits = np.array([int(b) for b in bit_str if b in ("0", "1")], dtype=np.uint8)
+    if len(bits) > 0:
+        repeats = 2 // math.gcd(len(bits), 2)
+        if repeats > 1:
+            # Odd-length PRBS sequences alternate 2-bit symbol alignments across wrap-arounds.
+            bits = np.tile(bits, repeats)
     return modulate_qpsk(bits)
 
 
@@ -97,7 +107,7 @@ def run_pipeline(
         if npz_path is None or not npz_path.exists():
             continue
 
-        with np.load(npz_path, allow_pickle=True) as npz_data:
+        with np.load(npz_path, allow_pickle=False) as npz_data:
             for filename in npz_data.files:
                 existing_rec = existing_records_by_name.get(filename)
 
@@ -111,6 +121,7 @@ def run_pipeline(
                     rx_signal,
                     skip_initial_symbols=skip_initial_symbols,
                     best_window_symbols=best_window_symbols,
+                    periodic_tx=True,
                 )
 
                 if existing_rec is not None:
