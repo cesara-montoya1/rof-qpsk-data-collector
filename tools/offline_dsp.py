@@ -58,11 +58,13 @@ def recover_symbols_offline(
     raw_iq = np.fromfile(raw_iq_path, dtype=np.complex64)
     if len(raw_iq) == 0:
         return np.array([], dtype=np.complex64)
-    # Remove DC offset and normalize global RMS to avoid AGC startup transients
-    raw_iq = raw_iq - np.mean(raw_iq)
-    rms = float(np.sqrt(np.mean(np.abs(raw_iq) ** 2)))
+    # Remove DC offset and normalize global RMS using double-precision accumulation
+    raw_iq_f64 = raw_iq.astype(np.complex128) - np.mean(raw_iq, dtype=np.complex128)
+    rms = float(np.sqrt(np.mean(raw_iq_f64.real**2 + raw_iq_f64.imag**2)))
     if rms > 1e-12:
-        raw_iq = (raw_iq / rms).astype(np.complex64)
+        raw_iq = (raw_iq_f64 / rms).astype(np.complex64)
+    else:
+        raw_iq = raw_iq_f64.astype(np.complex64)
 
     tb = gr.top_block()
     src = blocks.vector_source_c(np.ascontiguousarray(raw_iq, dtype=np.complex64), False)
@@ -134,7 +136,11 @@ def run_offline_dsp(
     pipeline_mod = importlib.import_module(f"{pkg}.pipeline")
     demod_mod = importlib.import_module(f"{pkg}.demodulator")
 
-    ref_path = Path(tx_ref_path) if tx_ref_path else Path(pkg) / "data" / "tx.txt"
+    ref_path = (
+        Path(tx_ref_path)
+        if tx_ref_path
+        else Path(__file__).resolve().parent.parent / pkg / "data" / "tx.txt"
+    )
     tx_ref = pipeline_mod.load_tx_reference(ref_path)
     metrics = demod_mod.process_signal(
         tx_ref,

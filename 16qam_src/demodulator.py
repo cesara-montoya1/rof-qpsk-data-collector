@@ -166,7 +166,10 @@ def sync_signals_complex(
 
 
 def sync_signals_periodic(
-    tx_period: np.ndarray, rx: np.ndarray, eps: float = 1e-9
+    tx_period: np.ndarray,
+    rx: np.ndarray,
+    eps: float = 1e-9,
+    start_index: int = 0,
 ) -> Tuple[np.ndarray, np.ndarray, int]:
     """
     Synchronizes a continuously repeating periodic TX sequence against an arbitrary-length
@@ -176,6 +179,8 @@ def sync_signals_periodic(
         tx_period: 1D complex array representing one full period of transmitted symbols.
         rx: 1D complex array representing received signal samples.
         eps: Epsilon parameter for numerical stability during normalization.
+        start_index: Optional leading sample offset in rx to ignore during phase estimation
+            (e.g., equalizer/AGC warm-up transients). Returned arrays remain full-length.
 
     Returns:
         Tuple of (tx_sync, rx_sync, start_phase) where len(tx_sync) == len(rx_sync) == len(rx)
@@ -185,22 +190,29 @@ def sync_signals_periodic(
     if n_tx == 0 or n_rx == 0:
         return np.array([], dtype=np.complex128), np.array([], dtype=np.complex128), 0
 
+    s = max(0, int(start_index))
+    if s >= n_rx:
+        s = 0
+    rx_active = rx[s:]
+    n_active = len(rx_active)
+
     tx_norm = (tx_period - np.mean(tx_period)) / (np.std(tx_period) + eps)
 
-    if n_rx >= n_tx:
-        rx_seg = rx[:n_tx]
+    if n_active >= n_tx:
+        rx_seg = rx_active[:n_tx]
         rx_norm = (rx_seg - np.mean(rx_seg)) / (np.std(rx_seg) + eps)
         corr = np.fft.ifft(np.fft.fft(tx_norm) * np.conj(np.fft.fft(rx_norm)))
-        start_phase = int(np.argmax(np.abs(corr)))
+        phase_at_s = int(np.argmax(np.abs(corr)))
     else:
-        rx_norm = (rx - np.mean(rx)) / (np.std(rx) + eps)
+        rx_norm = (rx_active - np.mean(rx_active)) / (np.std(rx_active) + eps)
         tx_double = np.concatenate([tx_norm, tx_norm])
-        fft_len = 1 << (len(tx_double) + n_rx - 1).bit_length()
+        fft_len = 1 << (len(tx_double) + n_active - 1).bit_length()
         corr_fft = np.fft.ifft(
             np.fft.fft(tx_double, fft_len) * np.conj(np.fft.fft(rx_norm, fft_len))
         )
-        start_phase = int(np.argmax(np.abs(corr_fft[:n_tx])))
+        phase_at_s = int(np.argmax(np.abs(corr_fft[:n_tx])))
 
+    start_phase = int((phase_at_s - s) % n_tx)
     indices = (np.arange(n_rx, dtype=np.int64) + start_phase) % n_tx
     return tx_period[indices], rx, start_phase
 
@@ -274,7 +286,9 @@ def process_signal(
         }
 
     if periodic_tx:
-        tx_s, rx_s, delay = sync_signals_periodic(tx_ref, rx_signal)
+        tx_s, rx_s, delay = sync_signals_periodic(
+            tx_ref, rx_signal, start_index=max(0, int(skip_initial_symbols))
+        )
     else:
         tx_s, rx_s, delay = sync_signals_complex(tx_ref, rx_signal)
     if len(tx_s) == 0 or len(rx_s) == 0:

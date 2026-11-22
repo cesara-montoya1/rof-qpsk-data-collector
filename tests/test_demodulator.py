@@ -198,3 +198,50 @@ def test_qpsk_load_tx_reference_odd_bit_length_tiles_exact_period(tmp_path):
     assert res["ber"] == 0.0
     assert res["detected_delay"] == rx_offset
 
+
+def test_sync_signals_periodic_skips_warmup_transients():
+    """Verify periodic sync ignores leading corrupted warm-up symbols exceeding one TX period."""
+    rng = np.random.default_rng(77)
+    tx_bits = rng.integers(0, 2, size=1000, dtype=int)
+    tx_period = modulate_qpsk(tx_bits)  # n_tx = 500 symbols
+
+    # Case 1: Active tail >= n_tx while leading warm-up corruption exceeds full period (600 > 500)
+    skip_syms = 600
+    start_phase = 123
+    n_rx = 1600
+    rot = -1j
+    indices = (np.arange(n_rx, dtype=np.int64) + start_phase) % len(tx_period)
+    rx = tx_period[indices] * rot
+    rx[:skip_syms] = 50.0 * (rng.normal(size=skip_syms) + 1j * rng.normal(size=skip_syms))
+
+    tx_s, rx_s, detected_phase = sync_signals_periodic(tx_period, rx, start_index=skip_syms)
+    assert detected_phase == start_phase
+    assert len(tx_s) == n_rx and len(rx_s) == n_rx
+
+    res = process_signal(tx_period, rx, skip_initial_symbols=skip_syms, periodic_tx=True)
+    assert res["ber"] == 0.0
+    assert res["detected_delay"] == start_phase
+    assert res["phase_rotation"] == 1j
+    assert res["evm_rms_pct"] < 1e-6
+
+    # Case 2: Active tail < n_tx (wrapped sub-period after warm-up skip)
+    start_phase_short = 250
+    n_rx_short = 900  # n_active = 300 < 500, wraps past end of tx_period
+    indices_short = (np.arange(n_rx_short, dtype=np.int64) + start_phase_short) % len(tx_period)
+    rx_short = tx_period[indices_short] * 1j
+    rx_short[:skip_syms] = 50.0 * (rng.normal(size=skip_syms) + 1j * rng.normal(size=skip_syms))
+
+    res_short = process_signal(
+        tx_period, rx_short, skip_initial_symbols=skip_syms, periodic_tx=True
+    )
+    assert res_short["ber"] == 0.0
+    assert res_short["detected_delay"] == start_phase_short
+    assert res_short["phase_rotation"] == -1j
+
+    # Case 3: start_index >= len(rx) falls back safely to start_index=0 without crashing
+    tx_fb, rx_fb, phase_fb = sync_signals_periodic(
+        tx_period, tx_period[:100], start_index=500
+    )
+    assert phase_fb == 0
+    assert len(tx_fb) == 100 and len(rx_fb) == 100
+

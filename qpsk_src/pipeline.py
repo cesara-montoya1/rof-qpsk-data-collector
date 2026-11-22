@@ -49,6 +49,7 @@ def run_pipeline(
     output_csv_path: Optional[Path | str] = None,
     skip_initial_symbols: int = 0,
     best_window_symbols: Optional[int] = None,
+    periodic_tx: bool = True,
 ) -> Path:
     """
     Runs the complete QPSK processing and demodulation pipeline on a dataset directory.
@@ -68,6 +69,8 @@ def run_pipeline(
         output_csv_path: Optional path for output CSV file.
         skip_initial_symbols: Number of warm-up symbols to ignore (default: 0).
         best_window_symbols: Optional block size to find best EVM window (default: None).
+        periodic_tx: If True (default), align full continuous/periodic bursts via
+            sync_signals_periodic; set False for finite non-periodic bursts.
 
     Returns:
         Path to the output CSV file.
@@ -121,7 +124,7 @@ def run_pipeline(
                     rx_signal,
                     skip_initial_symbols=skip_initial_symbols,
                     best_window_symbols=best_window_symbols,
-                    periodic_tx=True,
+                    periodic_tx=periodic_tx,
                 )
 
                 if existing_rec is not None:
