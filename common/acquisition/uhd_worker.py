@@ -70,7 +70,11 @@ def build_usrp_device_args(
     Raises:
         ValueError: If ``num_recv_frames`` is not a positive integer.
     """
-    if isinstance(num_recv_frames, bool) or num_recv_frames <= 0:
+    if (
+        isinstance(num_recv_frames, bool)
+        or not isinstance(num_recv_frames, int)
+        or num_recv_frames <= 0
+    ):
         raise ValueError(
             f"num_recv_frames must be a positive integer, got {num_recv_frames!r}"
         )
@@ -189,6 +193,11 @@ def _tag_key_name(tag_key: Any) -> str:
         return str(tag_key)
 
 
+def _is_real_number(value: Any) -> bool:
+    """Return True if ``value`` is an int or float (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _validate_capture_params(
     freq_hz: float,
     samp_rate_hz: float,
@@ -202,25 +211,39 @@ def _validate_capture_params(
     lo_lock_timeout_s: float,
 ) -> None:
     """Validate numerical and enum arguments passed to ``capture_burst``."""
-    if not (math.isfinite(freq_hz) and freq_hz > 0.0):
+    if not (_is_real_number(freq_hz) and math.isfinite(freq_hz) and freq_hz > 0.0):
         raise ValueError(f"freq_hz must be finite and > 0, got {freq_hz!r}")
-    if not (math.isfinite(samp_rate_hz) and samp_rate_hz > 0.0):
+    if not (
+        _is_real_number(samp_rate_hz)
+        and math.isfinite(samp_rate_hz)
+        and samp_rate_hz > 0.0
+    ):
         raise ValueError(f"samp_rate_hz must be finite and > 0, got {samp_rate_hz!r}")
-    if not math.isfinite(gain_db):
+    if not (_is_real_number(gain_db) and math.isfinite(gain_db)):
         raise ValueError(f"gain_db must be finite, got {gain_db!r}")
     if not isinstance(antenna, str) or not antenna.strip():
         raise ValueError(f"antenna must be a non-empty string, got {antenna!r}")
     if bandwidth_hz is not None and not (
-        math.isfinite(bandwidth_hz) and bandwidth_hz > 0.0
+        _is_real_number(bandwidth_hz)
+        and math.isfinite(bandwidth_hz)
+        and bandwidth_hz > 0.0
     ):
         raise ValueError(
             f"bandwidth_hz must be finite and > 0 when set, got {bandwidth_hz!r}"
         )
-    if isinstance(n_skip_samples, bool) or n_skip_samples < 0:
+    if (
+        isinstance(n_skip_samples, bool)
+        or not isinstance(n_skip_samples, int)
+        or n_skip_samples < 0
+    ):
         raise ValueError(
             f"n_skip_samples must be an integer >= 0, got {n_skip_samples!r}"
         )
-    if isinstance(n_save_samples, bool) or n_save_samples <= 0:
+    if (
+        isinstance(n_save_samples, bool)
+        or not isinstance(n_save_samples, int)
+        or n_save_samples <= 0
+    ):
         raise ValueError(
             f"n_save_samples must be an integer > 0, got {n_save_samples!r}"
         )
@@ -232,7 +255,11 @@ def _validate_capture_params(
         raise ValueError(
             f"Invalid backend {backend!r}; expected one of {_VALID_BACKENDS}"
         )
-    if not (math.isfinite(lo_lock_timeout_s) and lo_lock_timeout_s >= 0.0):
+    if not (
+        _is_real_number(lo_lock_timeout_s)
+        and math.isfinite(lo_lock_timeout_s)
+        and lo_lock_timeout_s >= 0.0
+    ):
         raise ValueError(
             f"lo_lock_timeout_s must be finite and >= 0, got {lo_lock_timeout_s!r}"
         )
@@ -451,6 +478,7 @@ def _capture_via_gr_uhd(
 
     uhd_overflows_warmup = 0
     uhd_overflows_burst = 0
+    overflow_tag_check_skipped = False
 
     if n_save_samples * 8 <= _GR_UHD_MAX_RAM_BYTES:
         snk = blocks.vector_sink_c(1, int(n_save_samples))
@@ -463,8 +491,22 @@ def _capture_via_gr_uhd(
             for tag in snk.tags()
             if _tag_key_name(getattr(tag, "key", "")) == "rx_time"
         )
-        uhd_overflows_burst = max(0, n_rx_time_tags - 1)
+        # When n_skip_samples > 0, blocks.skiphead discards the initial sample-0
+        # stream-start rx_time tag during warmup, so every rx_time tag arriving in
+        # the saved burst represents an in-window discontinuity/overflow.
+        if n_skip_samples == 0:
+            uhd_overflows_burst = max(0, n_rx_time_tags - 1)
+        else:
+            uhd_overflows_burst = n_rx_time_tags
     else:
+        overflow_tag_check_skipped = True
+        logger.warning(
+            "gr_uhd file_sink fallback active for burst > %d bytes (%d samples); "
+            "in-band rx_time overflow tag check skipped (parent runner.py stderr "
+            "O/D monitoring applies).",
+            _GR_UHD_MAX_RAM_BYTES,
+            n_save_samples,
+        )
         tmp_path: Optional[Path] = None
         try:
             with NamedTemporaryFile(
@@ -499,6 +541,7 @@ def _capture_via_gr_uhd(
         "lo_locked": lo_locked,
         "uhd_overflows_warmup": uhd_overflows_warmup,
         "uhd_overflows_burst": uhd_overflows_burst,
+        "overflow_tag_check_skipped": overflow_tag_check_skipped,
         "coerced_rf": {
             "freq_hz": actual_freq,
             "samp_rate_hz": actual_samp_rate,
@@ -860,10 +903,7 @@ def run_worker_from_args(argv: Optional[Sequence[str]] = None) -> int:
             clock_sync=args.clock_sync,
             backend=args.backend,
         )
-    except ValueError as exc:
-        print(f"uhd_worker: invalid capture configuration: {exc}", file=sys.stderr)
-        return EXIT_CLI_ERROR
-    except (RuntimeError, LookupError, OSError) as exc:
+    except (RuntimeError, LookupError, ValueError, OSError) as exc:
         error_telemetry: Dict[str, Any] = {
             "schema_version": TELEMETRY_SCHEMA_VERSION,
             "datatype": "cf32_le",
@@ -967,6 +1007,9 @@ def run_worker_from_args(argv: Optional[Sequence[str]] = None) -> int:
         "coerced_rf": coerced_rf,
         "uhd_overflows_warmup": uhd_overflows_warmup,
         "uhd_overflows_burst": uhd_overflows_burst,
+        "overflow_tag_check_skipped": bool(
+            meta.get("overflow_tag_check_skipped", False)
+        ),
         "qc": qc,
         "qc_passed": qc_passed,
         "qc_reasons": qc_reasons,

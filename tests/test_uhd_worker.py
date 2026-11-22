@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 import subprocess
 import sys
@@ -137,10 +138,44 @@ def test_build_usrp_device_args(
     assert ",," not in result
 
 
-@pytest.mark.parametrize("bad_frames", [0, -10, True])
+@pytest.mark.parametrize("bad_frames", [0, -10, True, 1.5])
 def test_build_usrp_device_args_rejects_invalid_frame_count(bad_frames: Any) -> None:
     with pytest.raises(ValueError, match="num_recv_frames"):
         build_usrp_device_args("serial=3187ABC", num_recv_frames=bad_frames)
+
+
+@pytest.mark.parametrize(
+    "bad_kwargs",
+    [
+        {"freq_hz": True},
+        {"samp_rate_hz": True},
+        {"gain_db": False},
+        {"bandwidth_hz": True},
+        {"lo_lock_timeout_s": True},
+        {"n_skip_samples": True},
+        {"n_skip_samples": 1.5},
+        {"n_save_samples": True},
+        {"n_save_samples": 10.5},
+    ],
+)
+def test_capture_burst_rejects_booleans_and_non_integer_sample_counts(
+    bad_kwargs: Dict[str, Any],
+) -> None:
+    params: Dict[str, Any] = {
+        "freq_hz": 650e6,
+        "samp_rate_hz": 61.44e6,
+        "gain_db": 40.0,
+        "antenna": "TX/RX",
+        "bandwidth_hz": None,
+        "n_skip_samples": 0,
+        "n_save_samples": 1024,
+        "clock_sync": "independent",
+        "backend": "auto",
+        "lo_lock_timeout_s": 1.0,
+    }
+    params.update(bad_kwargs)
+    with pytest.raises(ValueError):
+        capture_burst(**params)
 
 
 # ---------------------------------------------------------------------------
@@ -377,6 +412,7 @@ def test_worker_low_rms_returns_qc_failed(
     [
         RuntimeError("LookupError: No devices found"),
         LookupError("No USRP devices found"),
+        ValueError("uhd::value_error: Invalid RX antenna 'BAD_PORT'"),
     ],
 )
 def test_worker_uhd_error_writes_error_telemetry_and_returns_10(
@@ -724,8 +760,20 @@ def test_capture_via_python_uhd_10mhz_pps_and_timeout_stops_stream(
     assert recorded["stream_cmds"] == ["start_cont", "stop_cont"]
 
 
+@pytest.mark.parametrize(
+    ("n_skip_samples", "tag_keys", "expected_overflows"),
+    [
+        (0, ["rx_time", "rx_rate", "rx_time", "rx_time"], 2),
+        (0, ["rx_time", "rx_rate"], 0),
+        (32, ["rx_rate", "rx_time"], 1),
+        (32, ["rx_rate"], 0),
+    ],
+)
 def test_capture_via_gr_uhd_rx_time_tags_and_metadata(
     monkeypatch: pytest.MonkeyPatch,
+    n_skip_samples: int,
+    tag_keys: List[str],
+    expected_overflows: int,
 ) -> None:
     expected_burst = _make_clean_burst(128)
     recorded: Dict[str, Any] = {"connected": False, "ran": False}
@@ -798,12 +846,7 @@ def test_capture_via_gr_uhd_rx_time_tags_and_metadata(
             return expected_burst.tolist()
 
         def tags(self) -> List[_Tag]:
-            return [
-                _Tag("rx_time"),
-                _Tag("rx_rate"),
-                _Tag("rx_time"),
-                _Tag("rx_time"),
-            ]
+            return [_Tag(key) for key in tag_keys]
 
     class _FakeTopBlock:
         def __init__(self, name: str) -> None:
@@ -844,7 +887,7 @@ def test_capture_via_gr_uhd_rx_time_tags_and_metadata(
         freq_hz=900e6,
         samp_rate_hz=15.36e6,
         gain_db=35.0,
-        n_skip_samples=32,
+        n_skip_samples=n_skip_samples,
         n_save_samples=128,
         backend="auto",
     )
@@ -857,12 +900,14 @@ def test_capture_via_gr_uhd_rx_time_tags_and_metadata(
     assert meta["uhd_backend"] == "gr_uhd"
     assert meta["usrp_serial"] == "GR9999"
     assert meta["lo_locked"] is True
-    assert meta["uhd_overflows_burst"] == 2  # 3 rx_time tags -> 2 discontinuities
+    assert meta["uhd_overflows_burst"] == expected_overflows
+    assert meta["overflow_tag_check_skipped"] is False
     assert meta["coerced_rf"]["freq_hz"] == pytest.approx(900e6)
 
 
 def test_capture_via_gr_uhd_large_burst_uses_temp_file_sink_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     expected_burst = _make_clean_burst(32)
     created_paths: List[Path] = []
@@ -966,17 +1011,24 @@ def test_capture_via_gr_uhd_large_burst_uses_temp_file_sink_and_cleans_up(
     monkeypatch.setitem(sys.modules, "gnuradio.blocks", fake_blocks)
     monkeypatch.setitem(sys.modules, "gnuradio.uhd", fake_gr_uhd)
 
-    burst, meta = capture_burst(
-        freq_hz=650e6,
-        samp_rate_hz=15.36e6,
-        n_skip_samples=0,
-        n_save_samples=32,
-        backend="gr_uhd",
-    )
+    with caplog.at_level(logging.WARNING, logger=uhd_worker.logger.name):
+        burst, meta = capture_burst(
+            freq_hz=650e6,
+            samp_rate_hz=15.36e6,
+            n_skip_samples=0,
+            n_save_samples=32,
+            backend="gr_uhd",
+        )
 
     assert np.array_equal(burst, expected_burst)
     assert meta["uhd_backend"] == "gr_uhd"
     assert meta["usrp_serial"] == "GRFILE"
+    assert meta["overflow_tag_check_skipped"] is True
+    assert any(
+        "overflow tag check skipped" in record.message
+        and "runner.py" in record.message
+        for record in caplog.records
+    )
     assert len(created_paths) == 1
     assert not created_paths[0].exists()
 
