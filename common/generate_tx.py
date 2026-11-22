@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, Sequence
 
@@ -77,10 +78,25 @@ def generate_prbs_lfsr(
 
 
 def _atomic_write_bytes(target_path: Path, data: bytes) -> None:
-    """Write bytes to a sibling temp file and atomically replace target_path."""
-    tmp_path = target_path.with_name(f"{target_path.name}.tmp")
-    tmp_path.write_bytes(data)
-    tmp_path.replace(target_path)
+    """Write bytes to a unique sibling temp file, fsync, and atomically replace target_path."""
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target_path.parent,
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_fh:
+            tmp_path = Path(tmp_fh.name)
+            tmp_fh.write(data)
+            tmp_fh.flush()
+            os.fsync(tmp_fh.fileno())
+        os.replace(tmp_path, target_path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def generate_csprng_bits(
@@ -98,10 +114,21 @@ def generate_csprng_bits(
         raise ValueError(
             f"num_bits must be a positive multiple of 4, got {num_bits!r}"
         )
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+        raise ValueError(f"seed must be an integer, got {seed!r}")
+    if isinstance(file_path, str) and not file_path.strip():
+        raise ValueError("file_path must be a non-empty file path")
+    if not isinstance(file_path, (str, os.PathLike)):
+        raise ValueError(f"file_path must be a str or PathLike, got {file_path!r}")
+
+    out_path = Path(file_path)
+    if not out_path.name or out_path.is_dir():
+        raise ValueError(
+            f"file_path must refer to a file, not empty or a directory: {file_path!r}"
+        )
 
     num_bits_int = int(num_bits)
     seed_int = int(seed)
-    out_path = Path(file_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     n_bytes = (num_bits_int + 7) // 8
@@ -111,7 +138,6 @@ def generate_csprng_bits(
 
     bits = np.unpackbits(np.frombuffer(raw_bytes, dtype=np.uint8))[:num_bits_int]
     ascii_bytes = (bits + ord("0")).astype(np.uint8).tobytes()
-    _atomic_write_bytes(out_path, ascii_bytes)
 
     sha256 = hashlib.sha256(ascii_bytes).hexdigest()
     zeros_fraction = float(np.mean(bits == 0))
@@ -126,6 +152,8 @@ def generate_csprng_bits(
 
     meta_path = Path(f"{out_path}.txmeta.json")
     meta_bytes = (json.dumps(meta, indent=2) + "\n").encode("utf-8")
+
+    _atomic_write_bytes(out_path, ascii_bytes)
     _atomic_write_bytes(meta_path, meta_bytes)
 
     print(

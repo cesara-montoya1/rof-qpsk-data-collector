@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from common.generate_tx import generate_csprng_bits, main
@@ -50,27 +52,93 @@ def test_generate_csprng_deterministic_and_balanced(tmp_path: Path) -> None:
     assert sidecar_data["zeros_fraction"] == pytest.approx(
         bytes_a.count(b"0") / num_bits
     )
-    assert not out_a.with_name(f"{out_a.name}.tmp").exists()
-    assert not sidecar_path.with_name(f"{sidecar_path.name}.tmp").exists()
+    assert [p for p in out_a.parent.iterdir() if p.name.endswith(".tmp")] == []
+    assert [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
 
 
-def test_generate_csprng_non_byte_aligned_multiple_of_4(tmp_path: Path) -> None:
-    """CSPRNG generator truncates packed bytes cleanly to multiples of 4."""
-    out_file = tmp_path / "nibble_aligned.txt"
-    meta = generate_csprng_bits(num_bits=12, seed=99, file_path=out_file)
-    data = out_file.read_bytes()
-    assert len(data) == 12
-    assert set(data.decode("ascii")) <= {"0", "1"}
-    assert meta["num_bits"] == 12
+def test_generate_csprng_non_byte_aligned_and_np_int64(tmp_path: Path) -> None:
+    """CSPRNG generator handles non-byte-aligned multiples of 4 and np.int64 inputs."""
+    out_nibble = tmp_path / "nibble_aligned.txt"
+    meta_12 = generate_csprng_bits(num_bits=12, seed=99, file_path=out_nibble)
+    data_12 = out_nibble.read_bytes()
+    assert len(data_12) == 12
+    assert set(data_12.decode("ascii")) <= {"0", "1"}
+    assert meta_12["num_bits"] == 12
+
+    out_np = tmp_path / "np_int64.txt"
+    meta_16 = generate_csprng_bits(
+        num_bits=np.int64(16), seed=np.int64(99), file_path=out_np
+    )
+    data_16 = out_np.read_bytes()
+    assert len(data_16) == 16
+    assert set(data_16.decode("ascii")) <= {"0", "1"}
+    assert meta_16["num_bits"] == 16
+    assert type(meta_16["num_bits"]) is int
+    assert type(meta_16["seed"]) is int
 
 
 def test_generate_csprng_rejects_invalid_num_bits(tmp_path: Path) -> None:
-    """num_bits <= 0 or not a multiple of 4 raises ValueError."""
+    """Invalid values and types for num_bits raise ValueError without creating files."""
     out_file = tmp_path / "invalid.txt"
-    for bad_num_bits in (0, -8, 1001):
+    for bad_num_bits in (0, -8, 1001, True, 12.5, "16"):
         with pytest.raises(ValueError, match="positive multiple of 4"):
-            generate_csprng_bits(num_bits=bad_num_bits, seed=42, file_path=out_file)
+            generate_csprng_bits(
+                num_bits=bad_num_bits,  # type: ignore[arg-type]
+                seed=42,
+                file_path=out_file,
+            )
     assert not out_file.exists()
+
+
+def test_generate_csprng_rejects_invalid_seed_and_file_path(tmp_path: Path) -> None:
+    """Invalid seed types and empty or directory file_path values raise ValueError."""
+    out_file = tmp_path / "valid_name.txt"
+    for bad_seed in (True, 1.5, "7"):
+        with pytest.raises(ValueError, match="seed must be an integer"):
+            generate_csprng_bits(
+                num_bits=16,
+                seed=bad_seed,  # type: ignore[arg-type]
+                file_path=out_file,
+            )
+    assert not out_file.exists()
+
+    for bad_path in ("", "   ", tmp_path):
+        with pytest.raises(ValueError):
+            generate_csprng_bits(num_bits=16, seed=42, file_path=bad_path)
+    assert not Path(f"{tmp_path}.txmeta.json").exists()
+
+
+def test_generate_csprng_overwrite_and_atomic_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Overwriting updates file+sidecar cleanly; replace failure leaves original intact with no .tmp."""
+    out_file = tmp_path / "tx.txt"
+    sidecar_path = Path(f"{out_file}.txmeta.json")
+
+    first_meta = generate_csprng_bits(num_bits=64, seed=10, file_path=out_file)
+    assert len(out_file.read_bytes()) == 64
+
+    second_meta = generate_csprng_bits(num_bits=128, seed=20, file_path=out_file)
+    second_bytes = out_file.read_bytes()
+    second_sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    assert len(second_bytes) == 128
+    assert second_meta["sha256"] != first_meta["sha256"]
+    assert second_sidecar == second_meta
+    assert [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+    original_sidecar_text = sidecar_path.read_text(encoding="utf-8")
+
+    def failing_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+
+    with pytest.raises(OSError, match="simulated replace failure"):
+        generate_csprng_bits(num_bits=256, seed=30, file_path=out_file)
+
+    assert out_file.read_bytes() == second_bytes
+    assert sidecar_path.read_text(encoding="utf-8") == original_sidecar_text
+    assert [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
 
 
 def test_cli_csprng_and_legacy_prbs(tmp_path: Path) -> None:
