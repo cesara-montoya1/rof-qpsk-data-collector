@@ -1,11 +1,16 @@
-"""Shared Maximal Length PRBS (LFSR) sequence generator."""
+"""Shared TX bitstream generators (Maximal Length PRBS LFSR and deterministic CSPRNG)."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import sys
-from typing import Sequence
+from pathlib import Path
+from typing import Any, Dict, Sequence
+
+import numpy as np
 
 POLYNOMIALS = {
     7: [7, 6],    # x^7 + x^6 + 1
@@ -71,14 +76,88 @@ def generate_prbs_lfsr(
         raise
 
 
+def _atomic_write_bytes(target_path: Path, data: bytes) -> None:
+    """Write bytes to a sibling temp file and atomically replace target_path."""
+    tmp_path = target_path.with_name(f"{target_path.name}.tmp")
+    tmp_path.write_bytes(data)
+    tmp_path.replace(target_path)
+
+
+def generate_csprng_bits(
+    num_bits: int,
+    seed: int,
+    file_path: Path | str,
+) -> Dict[str, Any]:
+    """Generate deterministic SHAKE-256 CSPRNG ASCII bits and companion .txmeta.json."""
+    if (
+        isinstance(num_bits, bool)
+        or not isinstance(num_bits, (int, np.integer))
+        or num_bits <= 0
+        or num_bits % 4 != 0
+    ):
+        raise ValueError(
+            f"num_bits must be a positive multiple of 4, got {num_bits!r}"
+        )
+
+    num_bits_int = int(num_bits)
+    seed_int = int(seed)
+    out_path = Path(file_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    n_bytes = (num_bits_int + 7) // 8
+    raw_bytes = hashlib.shake_256(
+        f"optnet-ml-tx-v1:{seed_int}".encode("utf-8")
+    ).digest(n_bytes)
+
+    bits = np.unpackbits(np.frombuffer(raw_bytes, dtype=np.uint8))[:num_bits_int]
+    ascii_bytes = (bits + ord("0")).astype(np.uint8).tobytes()
+    _atomic_write_bytes(out_path, ascii_bytes)
+
+    sha256 = hashlib.sha256(ascii_bytes).hexdigest()
+    zeros_fraction = float(np.mean(bits == 0))
+    meta: Dict[str, Any] = {
+        "mode": "csprng",
+        "algorithm": "shake_256",
+        "seed": seed_int,
+        "num_bits": num_bits_int,
+        "sha256": sha256,
+        "zeros_fraction": zeros_fraction,
+    }
+
+    meta_path = Path(f"{out_path}.txmeta.json")
+    meta_bytes = (json.dumps(meta, indent=2) + "\n").encode("utf-8")
+    _atomic_write_bytes(meta_path, meta_bytes)
+
+    print(
+        f"Successfully saved {num_bits_int} CSPRNG bits (seed={seed_int}, "
+        f"zeros={zeros_fraction:.4f}, sha256={sha256[:12]}...) to: {out_path}"
+    )
+    return meta
+
+
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Maximal Length PRBS Generator")
+    parser = argparse.ArgumentParser(
+        description="TX Bitstream Generator (PRBS LFSR / Deterministic CSPRNG)"
+    )
+    parser.add_argument(
+        "--mode",
+        type=str,
+        choices=("prbs", "csprng"),
+        default="prbs",
+        help="Generation mode: 'prbs' (default) or 'csprng'",
+    )
     parser.add_argument(
         "--order",
         type=int,
         choices=POLYNOMIALS.keys(),
-        required=True,
-        help="Polynomial order (defines sequence length as 2^n - 1)",
+        default=None,
+        help="Polynomial order for 'prbs' mode (defines sequence length as 2^n - 1)",
+    )
+    parser.add_argument(
+        "--num-bits",
+        type=int,
+        default=2097152,
+        help="Number of bits to generate in 'csprng' mode (default: 2097152)",
     )
     parser.add_argument(
         "--output",
@@ -87,13 +166,21 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Destination file path (e.g., ../data/tx.txt)",
     )
     parser.add_argument(
-        "--seed", type=int, default=756, help="Initial non-zero seed (default: 756)"
+        "--seed",
+        type=int,
+        default=756,
+        help="Initial seed (non-zero for 'prbs', integer for 'csprng'; default: 756)",
     )
 
     args = parser.parse_args(argv)
-    mask = (1 << args.order) - 1
-    taps = POLYNOMIALS[args.order]
-    generate_prbs_lfsr(args.order, args.seed, args.output, taps, mask)
+    if args.mode == "prbs":
+        if args.order is None:
+            parser.error("--order is required when --mode is 'prbs'")
+        mask = (1 << args.order) - 1
+        taps = POLYNOMIALS[args.order]
+        generate_prbs_lfsr(args.order, args.seed, args.output, taps, mask)
+    else:
+        generate_csprng_bits(args.num_bits, args.seed, args.output)
 
 
 if __name__ == "__main__":
