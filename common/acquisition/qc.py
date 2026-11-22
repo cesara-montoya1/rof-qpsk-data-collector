@@ -24,6 +24,11 @@ def compute_burst_qc(
         Dictionary containing sample counts, SHA-256 digest, RMS levels, DC offsets,
         peak magnitude, clipping fraction, and finiteness flag.
     """
+    if not (math.isfinite(clipping_threshold) and clipping_threshold > 0.0):
+        raise ValueError(
+            f"clipping_threshold must be finite and > 0, got {clipping_threshold!r}"
+        )
+
     arr = np.ascontiguousarray(samples, dtype=np.complex64)
     num_samples = int(arr.size)
     size_bytes = int(arr.nbytes)
@@ -99,7 +104,7 @@ def evaluate_qc_thresholds(
         reasons.append("Empty burst (num_samples <= 0)")
 
     clipping_fraction = float(qc.get("clipping_fraction", 0.0))
-    if clipping_fraction > max_clipping_ratio:
+    if not (clipping_fraction <= max_clipping_ratio):
         reasons.append(
             f"Clipping ratio {clipping_fraction:.4f} > {max_clipping_ratio:.4f}"
         )

@@ -39,6 +39,7 @@ def test_format_p_float_variants_and_validation() -> None:
     assert format_p_float(20.0, fixed_decimals=2) == "20p00"
     assert format_p_float(28.5, fixed_decimals=2) == "28p50"
     assert format_p_float(-0.0, fixed_decimals=2) == "0p00"
+    assert format_p_float(-0.001, fixed_decimals=2) == "0p00"
     assert format_p_float(20.0, fixed_decimals=0) == "20"
 
     with pytest.raises(ValueError):
@@ -125,6 +126,10 @@ def test_build_capture_filepath_validation(tmp_path: Path) -> None:
         build_capture_filepath(**kwargs, optical_noise_metric="ebn0")
     with pytest.raises(ValueError):
         build_capture_filepath(**{**kwargs, "max_sample_rate_hz": 0.0})
+    with pytest.raises(ValueError):
+        build_capture_filepath(**{**kwargs, "max_sample_rate_hz": float("nan")})
+    with pytest.raises(ValueError):
+        build_capture_filepath(**{**kwargs, "max_sample_rate_hz": float("inf")})
     with pytest.raises(ValueError):
         build_capture_filepath(**{**kwargs, "samp_rate_div": 0})
     with pytest.raises(ValueError):
@@ -311,3 +316,36 @@ def test_compute_burst_qc_and_thresholds() -> None:
     assert qc_large["is_finite"] is True
     assert math.isfinite(qc_large["rms_linear"])
     assert qc_large["rms_linear"] == pytest.approx(1e20, rel=1e-5)
+
+    # Inf burst fails finiteness
+    inf_burst = np.array([0.1 + 0.1j, complex(float("inf"), 0.0)], dtype=np.complex64)
+    qc_inf = compute_burst_qc(inf_burst)
+    assert qc_inf["is_finite"] is False
+    passed_inf, reasons_inf = evaluate_qc_thresholds(qc_inf, 0, True)
+    assert passed_inf is False
+    assert any("Non-finite" in r for r in reasons_inf)
+
+    # All-zero burst is finite with floored -240 dBFS RMS and fails min_rms_dbfs
+    zero_burst = np.zeros(128, dtype=np.complex64)
+    qc_zero = compute_burst_qc(zero_burst)
+    assert qc_zero["is_finite"] is True
+    assert qc_zero["rms_linear"] == 0.0
+    assert qc_zero["rms_dbfs"] == pytest.approx(-240.0)
+    assert qc_zero["clipping_fraction"] == 0.0
+    passed_zero, reasons_zero = evaluate_qc_thresholds(qc_zero, 0, True, min_rms_dbfs=-70.0)
+    assert passed_zero is False
+    assert any("RMS level" in r for r in reasons_zero)
+
+    # Invalid clipping_threshold raises ValueError
+    with pytest.raises(ValueError):
+        compute_burst_qc(clean_c64, clipping_threshold=0.0)
+    with pytest.raises(ValueError):
+        compute_burst_qc(clean_c64, clipping_threshold=-0.5)
+    with pytest.raises(ValueError):
+        compute_burst_qc(clean_c64, clipping_threshold=float("nan"))
+
+    # NaN clipping_fraction fails evaluate_qc_thresholds
+    qc_nan_clip = {**qc_clean, "clipping_fraction": float("nan")}
+    passed_nan_clip, reasons_nan_clip = evaluate_qc_thresholds(qc_nan_clip, 0, True)
+    assert passed_nan_clip is False
+    assert any("clipping" in r.lower() for r in reasons_nan_clip)
