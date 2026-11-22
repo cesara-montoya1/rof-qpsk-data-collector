@@ -1,9 +1,12 @@
 """Tests for GITA rsync-over-SSH uploader, Wi-Fi guard, and mandatory per-user SSH identity."""
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+import numpy as np
 import pytest
 
+from common.compressor import compress_distance_folder, manifest_path_for_npz
 from common.uploader import (
     build_ssh_transport_args,
     check_gita_network_access,
@@ -11,6 +14,7 @@ from common.uploader import (
     resolve_identity_file,
     upload_dataset_to_gita,
     validate_dataset_upload_path,
+    verify_archive_coverage,
 )
 
 
@@ -138,20 +142,221 @@ def test_upload_dataset_to_gita_aborts_on_blocked_wifi(tmp_path: Path):
         assert "cable Ethernet" in msg
 
 
-@patch("common.uploader.subprocess.run")
-def test_upload_dataset_to_gita_success_with_audit_log(mock_run: MagicMock, tmp_path: Path):
+def test_upload_dataset_to_gita_success_with_audit_log(tmp_path: Path):
     exp_dir = tmp_path / "rof_qpsk" / "uspl" / "demo_exp"
     dist_dir = exp_dir / "0km"
     dist_dir.mkdir(parents=True)
-    (dist_dir / "usrp_rx_gui_rof_qpsk_uspl_demo_exp_0km.npz").write_bytes(b"npz")
-    (dist_dir / "sample.complex64").write_bytes(b"\x00" * 16)
+    raw_file = dist_dir / "sample.complex64"
+    np.array([1 + 1j, -1 - 1j], dtype=np.complex64).tofile(raw_file)
+    meta_file = dist_dir / "sample.meta.json"
+    meta_file.write_text(json.dumps({"sps": 4}), encoding="utf-8")
+
+    npz_path = compress_distance_folder(dist_dir)
+    assert npz_path is not None
+    manifest_path = manifest_path_for_npz(npz_path)
+    assert manifest_path.is_file()
     key = _make_dummy_key(tmp_path)
 
-    mock_run.side_effect = [
-        MagicMock(returncode=0, stdout="", stderr=""),  # mkdir -p
-        MagicMock(returncode=0, stdout="ok", stderr=""),  # rsync
-        MagicMock(returncode=0, stdout="", stderr=""),  # append upload_log.jsonl
-    ]
+    with (
+        patch("common.uploader.subprocess.run") as mock_run,
+        patch("common.uploader.detect_active_wifi_ssid", return_value=None),
+        patch("common.uploader.shutil.which", return_value="/usr/bin/rsync"),
+        patch("common.uploader.resolve_ssh_user", return_value="camontoya"),
+    ):
+        mock_run.side_effect = [
+            MagicMock(returncode=0, stdout="", stderr=""),  # mkdir -p
+            MagicMock(returncode=0, stdout="ok", stderr=""),  # rsync
+            MagicMock(returncode=0, stdout="", stderr=""),  # append upload_log.jsonl
+        ]
+        ok, msg = upload_dataset_to_gita(exp_dir, identity_file=key, dry_run=False)
+        assert ok is True
+        assert "camontoya" in msg
+        assert "1 .npz" in msg
+        assert "0 .complex64" in msg
+        assert mock_run.call_count == 3
+
+        rsync_call_args = mock_run.call_args_list[1][0][0]
+        assert "-av" in rsync_call_args
+        assert "-avz" not in rsync_call_args
+        assert "--progress" not in rsync_call_args
+        assert "--skip-compress=npz/complex64/h5" in rsync_call_args
+        assert "--exclude=*.complex64" in rsync_call_args
+        assert "--exclude=*.COMPLEX64" in rsync_call_args
+        assert "--exclude=*.meta.json" in rsync_call_args
+        assert "--exclude=*.manifest.json" not in rsync_call_args
+
+        log_remote_cmd = mock_run.call_args_list[2][0][0][-1]
+        assert "flock -x 200" in log_remote_cmd
+        assert "upload_log.jsonl.lock" in log_remote_cmd
+        assert '"manifest_count": 1' in log_remote_cmd
+        assert '"include_raw": false' in log_remote_cmd
+        expected_bytes = npz_path.stat().st_size + manifest_path.stat().st_size
+        assert f'"total_bytes": {expected_bytes}' in log_remote_cmd
+
+
+def test_upload_dataset_to_gita_include_raw_opt_in(tmp_path: Path):
+    exp_dir = tmp_path / "rof_qpsk" / "uspl" / "demo_raw"
+    dist_dir = exp_dir / "0km"
+    dist_dir.mkdir(parents=True)
+    raw_file = dist_dir / "sample.complex64"
+    np.array([1 + 1j, -1 - 1j], dtype=np.complex64).tofile(raw_file)
+    meta_file = dist_dir / "sample.meta.json"
+    meta_file.write_text(json.dumps({"sps": 4}), encoding="utf-8")
+
+    npz_path = compress_distance_folder(dist_dir)
+    assert npz_path is not None
+    manifest_path = manifest_path_for_npz(npz_path)
+    key = _make_dummy_key(tmp_path)
+
+    with (
+        patch("common.uploader.subprocess.run") as mock_run,
+        patch("common.uploader.detect_active_wifi_ssid", return_value=None),
+        patch("common.uploader.shutil.which", return_value="/usr/bin/rsync"),
+        patch("common.uploader.resolve_ssh_user", return_value="camontoya"),
+    ):
+        mock_run.side_effect = [
+            MagicMock(returncode=0, stdout="", stderr=""),  # mkdir -p
+            MagicMock(returncode=0, stdout="ok", stderr=""),  # rsync
+            MagicMock(returncode=0, stdout="", stderr=""),  # append upload_log.jsonl
+        ]
+        ok, msg = upload_dataset_to_gita(
+            exp_dir,
+            identity_file=key,
+            include_raw=True,
+            dry_run=False,
+        )
+        assert ok is True
+        assert "1 .npz" in msg
+        assert "1 .complex64" in msg
+        assert mock_run.call_count == 3
+
+        rsync_call_args = mock_run.call_args_list[1][0][0]
+        assert "-av" in rsync_call_args
+        assert "-avz" not in rsync_call_args
+        assert "--progress" not in rsync_call_args
+        assert "--skip-compress=npz/complex64/h5" in rsync_call_args
+        assert "--exclude=*.complex64" not in rsync_call_args
+        assert "--exclude=*.COMPLEX64" not in rsync_call_args
+        assert "--exclude=*.meta.json" not in rsync_call_args
+
+        log_remote_cmd = mock_run.call_args_list[2][0][0][-1]
+        assert '"include_raw": true' in log_remote_cmd
+        assert '"manifest_count": 1' in log_remote_cmd
+        expected_bytes = (
+            npz_path.stat().st_size
+            + manifest_path.stat().st_size
+            + raw_file.stat().st_size
+            + meta_file.stat().st_size
+        )
+        assert f'"total_bytes": {expected_bytes}' in log_remote_cmd
+
+
+def test_upload_dataset_to_gita_aborts_on_unarchived_complex64(tmp_path: Path):
+    key = _make_dummy_key(tmp_path)
+
+    # Case 1: .complex64 with no sibling .npz or .manifest.json
+    exp_unarchived = tmp_path / "rof_qpsk" / "uspl" / "unarchived_exp"
+    dist_unarchived = exp_unarchived / "0km"
+    dist_unarchived.mkdir(parents=True)
+    raw_file = dist_unarchived / "sample.complex64"
+    np.array([1 + 0j, 0 + 1j], dtype=np.complex64).tofile(raw_file)
+
+    with (
+        patch("common.uploader.subprocess.run") as mock_run,
+        patch("common.uploader.detect_active_wifi_ssid", return_value=None),
+        patch("common.uploader.shutil.which", return_value="/usr/bin/rsync"),
+        patch("common.uploader.resolve_ssh_user", return_value="camontoya"),
+    ):
+        for dry_run in (False, True):
+            ok, msg = upload_dataset_to_gita(
+                exp_unarchived,
+                identity_file=key,
+                dry_run=dry_run,
+            )
+            assert ok is False
+            assert "Unarchived or out-of-date .complex64 files" in msg
+            assert "0km" in msg
+            assert "sample.complex64" in msg
+            assert "--include-raw" in msg
+        mock_run.assert_not_called()
+
+    # Case 2: .npz present but missing sibling .manifest.json
+    (dist_unarchived / "legacy.npz").write_bytes(b"npz")
+    with (
+        patch("common.uploader.subprocess.run") as mock_run,
+        patch("common.uploader.detect_active_wifi_ssid", return_value=None),
+        patch("common.uploader.shutil.which", return_value="/usr/bin/rsync"),
+        patch("common.uploader.resolve_ssh_user", return_value="camontoya"),
+    ):
+        for dry_run in (False, True):
+            ok, msg = upload_dataset_to_gita(
+                exp_unarchived,
+                identity_file=key,
+                dry_run=dry_run,
+            )
+            assert ok is False
+            assert "sample.complex64" in msg
+        mock_run.assert_not_called()
+
+    # Case 3: Compressed archive exists, but .complex64 later changes size (out-of-date)
+    exp_stale = tmp_path / "rof_qpsk" / "uspl" / "stale_exp"
+    dist_stale = exp_stale / "10km"
+    dist_stale.mkdir(parents=True)
+    stale_raw = dist_stale / "burst.complex64"
+    np.array([1 + 1j, -1 - 1j], dtype=np.complex64).tofile(stale_raw)
+    npz_path = compress_distance_folder(dist_stale)
+    assert npz_path is not None
+
+    # Mutate file size after compression
+    np.array([1 + 1j, -1 - 1j, 1 - 1j], dtype=np.complex64).tofile(stale_raw)
+    with (
+        patch("common.uploader.subprocess.run") as mock_run,
+        patch("common.uploader.detect_active_wifi_ssid", return_value=None),
+        patch("common.uploader.shutil.which", return_value="/usr/bin/rsync"),
+        patch("common.uploader.resolve_ssh_user", return_value="camontoya"),
+    ):
+        for dry_run in (False, True):
+            ok, msg = upload_dataset_to_gita(
+                exp_stale,
+                identity_file=key,
+                dry_run=dry_run,
+            )
+            assert ok is False
+            assert "Unarchived or out-of-date .complex64 files" in msg
+            assert "10km" in msg
+            assert "burst.complex64" in msg
+        mock_run.assert_not_called()
+
+    # Case 4: Corrupt manifest JSON and uppercase .COMPLEX64
+    manifest_path_for_npz(npz_path).write_text("{bad json", encoding="utf-8")
+    cov_ok, cov_msg = verify_archive_coverage(exp_stale, require_npz=True)
+    assert cov_ok is False
+    assert "burst.complex64" in cov_msg
+
+    exp_upper = tmp_path / "upper_exp"
+    (exp_upper / "0km").mkdir(parents=True)
+    (exp_upper / "0km" / "UPPER.COMPLEX64").write_bytes(b"\x00" * 16)
+    cov_ok, cov_msg = verify_archive_coverage(exp_upper, require_npz=False)
+    assert cov_ok is False
+    assert "UPPER.COMPLEX64" in cov_msg
+
+
+@patch("common.uploader.subprocess.run")
+def test_upload_dataset_to_gita_aborts_when_no_npz_found(
+    mock_run: MagicMock, tmp_path: Path
+):
+    exp_dir = tmp_path / "rof_qpsk" / "dfb" / "empty_exp"
+    (exp_dir / "0km").mkdir(parents=True)
+    (exp_dir / "README.md").write_text("# Empty staging\n", encoding="utf-8")
+    key = _make_dummy_key(tmp_path)
+
+    cov_ok, cov_msg = verify_archive_coverage(exp_dir, require_npz=True)
+    assert cov_ok is False
+    assert "No .npz archive found" in cov_msg
+
+    dry_cov_ok, dry_cov_msg = verify_archive_coverage(exp_dir, require_npz=False)
+    assert dry_cov_ok is True
+    assert dry_cov_msg == "OK"
 
     with (
         patch("common.uploader.detect_active_wifi_ssid", return_value=None),
@@ -159,10 +364,8 @@ def test_upload_dataset_to_gita_success_with_audit_log(mock_run: MagicMock, tmp_
         patch("common.uploader.resolve_ssh_user", return_value="camontoya"),
     ):
         ok, msg = upload_dataset_to_gita(exp_dir, identity_file=key, dry_run=False)
-        assert ok is True
-        assert "camontoya" in msg
-        assert "1 .npz" in msg
-        assert "1 .complex64" in msg
-        assert mock_run.call_count == 3
-        rsync_call_args = mock_run.call_args_list[1][0][0]
-        assert "--exclude=*.complex64" not in rsync_call_args
+        assert ok is False
+        assert "No .npz archive found" in msg
+        assert "--include-raw" in msg
+
+    mock_run.assert_not_called()

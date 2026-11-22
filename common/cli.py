@@ -58,10 +58,30 @@ def add_upload_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Optional researcher name recorded in GITA's upload_log.jsonl.",
     )
-    parser.add_argument(
-        "--npz-only",
+    raw_group = parser.add_mutually_exclusive_group()
+    raw_group.add_argument(
+        "--include-raw",
         action="store_true",
-        help="Upload only compressed .npz/CSV files (exclude raw .complex64).",
+        dest="include_raw",
+        default=False,
+        help=(
+            "Opt-in to also upload loose .complex64 and per-capture .meta.json files "
+            "(default uploads verified .npz + .manifest.json only)."
+        ),
+    )
+    raw_group.add_argument(
+        "--exclude-raw",
+        action="store_false",
+        dest="include_raw",
+        default=False,
+        help="Upload verified .npz + .manifest.json archives only (default).",
+    )
+    raw_group.add_argument(
+        "--npz-only",
+        action="store_false",
+        dest="include_raw",
+        default=False,
+        help="Deprecated alias for --exclude-raw.",
     )
     parser.add_argument(
         "--ignore-wifi-check",
@@ -118,7 +138,7 @@ def handle_compress_command(args: argparse.Namespace) -> None:
             tech_subdir=getattr(args, "tech_subdir", None),
             researcher=getattr(args, "researcher", None),
             capture_mode=capture_mode,
-            include_raw=not getattr(args, "npz_only", False),
+            include_raw=bool(getattr(args, "include_raw", False)),
             ignore_wifi_check=getattr(args, "ignore_wifi_check", False),
             dry_run=getattr(args, "dry_run", False),
         )
@@ -216,7 +236,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             tech_subdir=args.tech_subdir,
             researcher=args.researcher,
             capture_mode=args.capture_mode,
-            include_raw=not args.npz_only,
+            include_raw=bool(getattr(args, "include_raw", False)),
             ignore_wifi_check=args.ignore_wifi_check,
             dry_run=args.dry_run,
         )

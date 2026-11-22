@@ -14,7 +14,7 @@ import socket
 import subprocess
 from typing import Optional, Tuple
 
-from .compressor import DEFAULT_CAPTURE_MODE
+from .compressor import DEFAULT_CAPTURE_MODE, load_archive_manifest
 
 BLOCKED_WIFI_SSIDS = ("VisitanteUdeA", "SoyUdeA")
 DEFAULT_GITA_HOST = "gita"
@@ -239,16 +239,120 @@ def build_ssh_transport_args(
     ]
 
 
+def verify_archive_coverage(
+    dataset_path: Path | str,
+    require_npz: bool = True,
+) -> Tuple[bool, str]:
+    """
+    Verifies that every ``.complex64`` file under ``dataset_path`` is covered by a valid
+    sibling ``.npz`` + ``.manifest.json`` archive with matching byte size, and optionally
+    that at least one ``.npz`` archive exists.
+
+    Args:
+        dataset_path: Local dataset directory (or single distance folder) to inspect.
+        require_npz: If True, fail when no ``.npz`` archive is found under ``dataset_path``.
+
+    Returns:
+        Tuple of ``(is_valid, message)``.
+    """
+    root = validate_dataset_upload_path(dataset_path)
+
+    all_npz_files: list[Path] = []
+    npz_by_dir: dict[Path, list[Path]] = {}
+    c64_by_dir: dict[Path, list[Path]] = {}
+
+    for entry in sorted(root.rglob("*")):
+        if not entry.is_file():
+            continue
+        suffix_lower = entry.suffix.lower()
+        if suffix_lower == ".npz":
+            all_npz_files.append(entry)
+            npz_by_dir.setdefault(entry.parent, []).append(entry)
+        elif suffix_lower == ".complex64":
+            c64_by_dir.setdefault(entry.parent, []).append(entry)
+
+    # Check 1: Every directory containing .complex64 files must have valid sibling
+    # archive manifests covering each file at its current byte size.
+    for folder in sorted(c64_by_dir):
+        archived_sizes: dict[str, set[int]] = {}
+        for npz_path in npz_by_dir.get(folder, ()):
+            try:
+                manifest = load_archive_manifest(npz_path)
+            except (ValueError, OSError):
+                continue
+            if manifest is None:
+                continue
+            members = manifest.get("members")
+            if not isinstance(members, dict):
+                continue
+            for member_entry in members.values():
+                if not isinstance(member_entry, dict):
+                    continue
+                src_name = member_entry.get("source_filename")
+                size_bytes = member_entry.get("size_bytes")
+                if (
+                    isinstance(src_name, str)
+                    and isinstance(size_bytes, int)
+                    and not isinstance(size_bytes, bool)
+                    and size_bytes > 0
+                ):
+                    archived_sizes.setdefault(src_name, set()).add(size_bytes)
+
+        missing: list[str] = []
+        for c64_path in sorted(c64_by_dir[folder], key=lambda p: p.name):
+            try:
+                current_size = c64_path.stat().st_size
+            except OSError:
+                missing.append(c64_path.name)
+                continue
+            valid_sizes = archived_sizes.get(c64_path.name)
+            if not valid_sizes or current_size not in valid_sizes:
+                missing.append(c64_path.name)
+
+        if missing:
+            missing_list = ", ".join(missing)
+            return (
+                False,
+                f"Unarchived or out-of-date .complex64 files in '{folder.name}': {missing_list}. "
+                "Run 'pixi run compress-dataset -d <dir>' first, or pass --include-raw to upload loose .complex64 files.",
+            )
+
+    # Check 2: Require at least one .npz archive when requested.
+    if require_npz and len(all_npz_files) == 0:
+        return (
+            False,
+            f"No .npz archive found under '{root}'. "
+            "Run 'pixi run compress-dataset -d <dir>' before uploading, or pass --include-raw.",
+        )
+
+    return True, "OK"
+
+
 def _collect_dataset_stats(dataset_path: Path, include_raw: bool) -> dict:
-    npz_files = sorted(str(p.relative_to(dataset_path)) for p in dataset_path.rglob("*.npz"))
+    npz_files = sorted(
+        str(p.relative_to(dataset_path))
+        for p in dataset_path.rglob("*.npz")
+        if p.is_file()
+    )
+    manifest_files = sorted(
+        p for p in dataset_path.rglob("*.manifest.json") if p.is_file()
+    )
     c64_files = (
-        sorted(dataset_path.rglob("*.complex64")) if include_raw else []
+        sorted(
+            p
+            for p in dataset_path.rglob("*")
+            if p.is_file() and p.suffix.lower() == ".complex64"
+        )
+        if include_raw
+        else []
     )
     total_bytes = 0
     for f in dataset_path.rglob("*"):
         if not f.is_file():
             continue
-        if not include_raw and f.suffix.lower() == ".complex64":
+        if not include_raw and (
+            f.suffix.lower() == ".complex64" or f.name.endswith(".meta.json")
+        ):
             continue
         try:
             total_bytes += f.stat().st_size
@@ -258,6 +362,7 @@ def _collect_dataset_stats(dataset_path: Path, include_raw: bool) -> dict:
     return {
         "npz_count": len(npz_files),
         "npz_files": npz_files,
+        "manifest_count": len(manifest_files),
         "complex64_count": len(c64_files),
         "total_bytes": total_bytes,
     }
@@ -271,9 +376,13 @@ def _append_remote_upload_log(
 ) -> Tuple[bool, str]:
     """Appends one JSON line to <remote_root>/upload_log.jsonl on GITA."""
     log_path = f"{remote_root.rstrip('/')}/upload_log.jsonl"
+    lock_path = f"{log_path}.lock"
     json_line = json.dumps(record, ensure_ascii=False)
     remote_cmd = (
-        f"umask 002 && printf '%s\\n' {shlex.quote(json_line)} >> {shlex.quote(log_path)}"
+        f"umask 002 && "
+        f"if command -v flock >/dev/null 2>&1; then "
+        f"( flock -x 200 && printf '%s\\n' {shlex.quote(json_line)} >> {shlex.quote(log_path)} ) 200>>{shlex.quote(lock_path)}; "
+        f"else printf '%s\\n' {shlex.quote(json_line)} >> {shlex.quote(log_path)}; fi"
     )
     res = subprocess.run(
         [*ssh_cmd, ssh_target, remote_cmd],
@@ -295,7 +404,7 @@ def upload_dataset_to_gita(
     tech_subdir: Optional[str] = None,
     researcher: Optional[str] = None,
     capture_mode: str = DEFAULT_CAPTURE_MODE,
-    include_raw: bool = True,
+    include_raw: bool = False,
     ignore_wifi_check: bool = False,
     dry_run: bool = False,
     timeout_seconds: int = 3600,
@@ -313,7 +422,8 @@ def upload_dataset_to_gita(
         tech_subdir: Optional remote subdirectory by technology/setup (e.g. 'rof_qpsk/uspl').
         researcher: Optional researcher label stored in upload_log.jsonl.
         capture_mode: Acquisition mode metadata recorded in upload_log.jsonl.
-        include_raw: If True (default), upload both .npz and .complex64 files; if False, exclude .complex64.
+        include_raw: If False (default), verify archive coverage and upload verified .npz + .manifest.json
+            archives only (excluding loose .complex64 and .meta.json files); if True, also upload raw files.
         ignore_wifi_check: If True, warn on VisitanteUdeA/SoyUdeA but do not abort.
         dry_run: If True, simulate rsync transfer without modifying remote files.
         timeout_seconds: Timeout for the rsync transfer.
@@ -340,6 +450,13 @@ def upload_dataset_to_gita(
             "(o usa --ignore-wifi-check si tienes VPN/túnel activo)."
         )
 
+    if not include_raw:
+        cov_ok, cov_msg = verify_archive_coverage(
+            local_path, require_npz=not dry_run
+        )
+        if not cov_ok:
+            return False, cov_msg
+
     rsync_bin = shutil.which("rsync")
     if not rsync_bin and not dry_run:
         return False, "No se encontró 'rsync' instalado en este equipo."
@@ -364,15 +481,21 @@ def upload_dataset_to_gita(
 
     rsync_cmd = [
         rsync_bin or "rsync",
-        "-avz",
+        "-av",
+        "--skip-compress=npz/complex64/h5",
         "--partial",
-        "--progress",
         "--chmod=Dg+s,ug+rwX,o-rwx",
         "-e",
         ssh_cmd_str,
     ]
     if not include_raw:
-        rsync_cmd.extend(["--exclude=*.complex64", "--exclude=*.COMPLEX64"])
+        rsync_cmd.extend(
+            [
+                "--exclude=*.complex64",
+                "--exclude=*.COMPLEX64",
+                "--exclude=*.meta.json",
+            ]
+        )
     if dry_run:
         rsync_cmd.append("--dry-run")
 
