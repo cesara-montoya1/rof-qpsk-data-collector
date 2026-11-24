@@ -43,6 +43,8 @@ old_db/
 !qpsk_src/data/
 qpsk_src/data/*
 !qpsk_src/data/tx.txt
+!qpsk_src/data/tx_csprng.txt
+!qpsk_src/data/tx_csprng.txt.txmeta.json
 
 # Generated plots & graphics (DO NOT TRACK)
 plots/

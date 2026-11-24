@@ -11,15 +11,39 @@ With **OptNET ML**, you can acquire, validate, compress, upload, demodulate, and
 
 ## Table of Contents
 
+- [Documentation Map (Where to Find Instructions)](#documentation-map-where-to-find-instructions)
 - [Key Features](#key-features)
 - [Prerequisites](#prerequisites)
 - [Quick Start](#quick-start)
 - [Usage & Core Workflows](#usage--core-workflows)
+  - [1. Lab Acquisition: Headless USRP TX + Raw I/Q RX](#1-lab-acquisition-headless-usrp-tx--raw-iq-rx)
+  - [2. Verify a Single Capture (Raw I/Q or 1-sps Symbols)](#2-verify-a-single-capture-raw-iq-or-1-sps-symbols)
+  - [3. Validate, Archive, and Upload a Dataset to GITA](#3-validate-archive-and-upload-a-dataset-to-gita)
+  - [4. Batch Demodulation and Plotting](#4-batch-demodulation-and-plotting)
+  - [Pixi Task Summary](#pixi-task-summary)
 - [Repository Architecture](#repository-architecture)
 - [Running Tests](#running-tests)
 - [Documentation](#documentation)
 - [Contributing](#contributing)
 - [Credits & License](#credits--license)
+
+---
+
+## Documentation Map (Where to Find Instructions)
+
+Use this table as your starting index to jump directly to the exact runbook or reference for each task:
+
+| What You Want to Do | Primary Guide & Section |
+| :--- | :--- |
+| **Start a lab session (discover USRP serials/USB ports + launch headless TX & raw RX)** | [`docs/usrp_capture_hardware.md` §0–§2](docs/usrp_capture_hardware.md#0-bench-pre-flight-and-launching-the-headless-usrp-transmitter) |
+| **Change sample rate, `samp_sym`, modulation (`QPSK` ↔ `16-QAM`), or TX bit file** | [`docs/usrp_capture_hardware.md` §3](docs/usrp_capture_hardware.md#3-parameter-versatility-and-common-lab-adjustments) |
+| **Verify a raw I/Q burst (`tools/offline_dsp.py`) or 1-sps capture (`check-signal`)** | [§2 below](#2-verify-a-single-capture-raw-iq-or-1-sps-symbols) · [`docs/usrp_capture_hardware.md` §3.4](docs/usrp_capture_hardware.md#34-bench-verification-of-raw-iq-captures) |
+| **Generate ML-safe SHAKE-256 CSPRNG or PRBS TX bitstreams (`common.generate_tx`)** | [`docs/usrp_capture_hardware.md` §7](docs/usrp_capture_hardware.md#7-generating-ml-safe-csprng-tx-bitstreams-anti-memorization) |
+| **Understand live QC alerts (`RMS dBFS`, clipping, overflows), exit codes & dual-USRP USB safety** | [`docs/usrp_capture_hardware.md` §4–§6](docs/usrp_capture_hardware.md#4-interpreting-live-qc-alerts-and-typed-exit-codes) |
+| **Configure SSH, pack ZIP64 `.npz` + `.manifest.json`, and upload to GITA (`sofa` group)** | [`docs/gita_datasets_workflow.md` §2–§4](docs/gita_datasets_workflow.md#2-one-time-ssh-setup-private-per-researcher) |
+| **Document an experiment (`experiment.toml`, Mermaid bench schematic & `sync-readme`)** | [`docs/experiment_readme_template.md`](docs/experiment_readme_template.md) · [`docs/usrp_capture_hardware.md` §2](docs/usrp_capture_hardware.md#2-option-b--full-campaign-workflow-init-campaign--capture-raw--c--sync-readme) |
+| **Run batch 1-sps demodulation, BER/EVM curves & physical channel diagnostics** | [§4 below](#4-batch-demodulation-and-plotting) · [`docs/channel_diagnostics.md`](docs/channel_diagnostics.md) · [`docs/csv_metrics_reference.md`](docs/csv_metrics_reference.md) |
+| **Use legacy 1-sps GRC flowgraphs (`usrp_rx_gui` / `usrp_rx_headless`) or package CLIs** | [`qpsk_src/README.md`](qpsk_src/README.md) · [`16qam_src/README.md`](16qam_src/README.md) · [`docs/usrp_capture_hardware.md` §8](docs/usrp_capture_hardware.md#8-legacy-grc-receiver-orchestrators-usrp_rx_gui--usrp_rx_headless) |
 
 ---
 
@@ -63,9 +87,9 @@ Once `pixi run test` finishes with all tests passing, your local environment is 
 
 ## Usage & Core Workflows
 
-### 1. Acquire Raw USRP Bursts & Generate ML-Safe TX Bitstreams
+### 1. Lab Acquisition: Headless USRP TX + Raw I/Q RX
 
-Capture raw oversampled I/Q bursts (`usrp_rx_raw`) either **ad-hoc** (no configuration file needed) or inside an optional `experiment.toml` **campaign** with automatic README inventory sync. Every capture writes a SigMF-aligned `.meta.json` sidecar, appends to `captures.jsonl`, and passes live in-RAM QC:
+Run the headless continuous transmitter (with Root-Raised-Cosine pulse shaping) in **Terminal 1** and capture raw oversampled ADC I/Q bursts (`usrp_rx_raw`, zero inline RX DSP, `>= 327,680` symbols per burst) in **Terminal 2**. Every capture writes a SigMF-aligned `.meta.json` sidecar, appends to `captures.jsonl`, and passes live in-RAM QC:
 
 ```bash
 # Optional: generate a deterministic SHAKE-256 CSPRNG TX bitstream for ML anti-memorization
@@ -74,18 +98,31 @@ pixi run python3 -m common.generate_tx \
     --mode csprng \
     --num-bits 2097152 \
     --seed 2026 \
-    --output qpsk_src/data/tx_csprng_2026.txt
+    --output qpsk_src/data/tx_csprng.txt
 
-# Option A: zero-config ad-hoc raw capture (no experiment.toml required)
+# Terminal 1 — Headless USRP Transmitter (uses host /usr/bin/python3 with gnuradio + uhd; Hz units)
+# Switch to 16qam_src/grc/16qam_tx_burst.py for 16-QAM; pass --file-tx for custom bit files
+/usr/bin/python3 qpsk_src/grc/qpsk_tx_v2_burst.py \
+    --freq 650e6 \
+    --max-sample-rate 61.44e6 \
+    --samp-rate-div 1 \
+    --samp-sym 4 \
+    --gain 50 \
+    --file-tx qpsk_src/data/tx.txt \
+    --args "serial=<TX_SERIAL>"
+
+# Terminal 2 (Option A) — Zero-config ad-hoc raw RX capture (MHz units; no experiment.toml required)
 pixi run capture-raw \
     -o ./rof_qpsk/dfb/quick_check/0km \
     --distance 0 \
     --osnr 30.0 \
     --freq 650 \
+    --max-sample-rate 61.44 \
+    --samp-sym 4 \
     --usrp-args "serial=<RX_SERIAL>" \
     --repeat 5
 
-# Option B: full campaign mode (experiment.toml saves typing and auto-fills README.md)
+# Terminal 2 (Option B) — Full campaign mode (auto-creates <dist>km/ folders & syncs README.md)
 pixi run init-campaign \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
     --technology rof_qpsk \
@@ -96,23 +133,29 @@ pixi run capture-raw \
     -c rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
     --distance 20 \
     --osnr 28.5 \
-    --repeat 10
-
-pixi run sync-readme -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24
+    --repeat 10 \
+    --sync-readme
 ```
 
-See [USRP Capture Hardware & Automatic Recovery](docs/usrp_capture_hardware.md) for dual-USRP bench safety, QC exit codes, and the host UHD/GNU Radio Python bridge.
+See [USRP Capture Hardware & Automatic Recovery](docs/usrp_capture_hardware.md) for changing sample rates/`samp_sym`/modulations/TX files (§3), QC exit codes (§4), dual-USRP bench safety (§5), and the host UHD/GNU Radio Python bridge (§6).
 
-### 2. Inspect a Single Capture Instantly
+### 2. Verify a Single Capture (Raw I/Q or 1-sps Symbols)
 
-Verify constellation lock, delay, BER, and EVM on a single 1-sps `.complex64` file before running a full batch:
+Verify timing/carrier lock, delay, BER, and EVM right on the bench before running a full sweep:
 
 ```bash
-# QPSK capture (saves temporary PNG to /tmp/ unless -o is provided)
-pixi run check-signal path/to/capture.complex64
+# Raw oversampled I/Q capture (usrp_rx_raw -> runs RRC + AGC + Gardner + CMA + carrier sync offline)
+/usr/bin/python3 tools/offline_dsp.py \
+    --mod qpsk \
+    --input path/to/raw_capture.complex64 \
+    --samp-rate 61.44e6 \
+    --samp-sym 4
 
-# 16-QAM capture (headless mode with warm-up skip and best-window EVM)
-pixi run check-signal-16qam path/to/capture.complex64 \
+# 1-sps symbol capture (usrp_rx_gui / usrp_rx_headless, or -o output from tools/offline_dsp.py)
+pixi run check-signal path/to/symbols_1sps.complex64
+
+# 16-QAM 1-sps symbol capture (headless mode with warm-up skip and best-window EVM)
+pixi run check-signal-16qam path/to/symbols_1sps.complex64 \
     --skip-initial-symbols 1000 \
     --best-window-symbols 5000 \
     --no-show \
@@ -121,32 +164,38 @@ pixi run check-signal-16qam path/to/capture.complex64 \
 
 ### 3. Validate, Archive, and Upload a Dataset to GITA
 
-Organize captures by technology and optical setup (`rof_qpsk/uspl/<experiment>/0km/`, `20km/`, etc.), then run a dry-run followed by archival and upload using your personal SSH key. By default, uploads transfer verified **`.npz` + `.manifest.json`** archives (plus campaign metadata/CSVs/README) and exclude loose `.complex64` and per-capture `.meta.json` files; pass `--include-raw` to opt in to raw files:
+Campaign captures are automatically organized into `<technology>/<optical_source>/<experiment>/<distance>km/`. At the end of a session, archive and upload using your personal SSH key. By default, uploads transfer verified **`.npz` + `.manifest.json`** archives (plus campaign metadata/CSVs/README) and exclude loose `.complex64` and per-capture `.meta.json` files (`--include-raw` is opt-in):
+
+> **Capture Mode Flag:** Pass **`--capture-mode usrp_rx_raw`** whenever archiving raw I/Q (`capture-raw`) datasets so archives are named `usrp_rx_raw_*.npz` and tagged `signal_domain: "raw_iq"` (omitting `--capture-mode` defaults to `usrp_rx_gui` for legacy 1-sps GRC captures).
 
 ```bash
 # Validate distance folder layout
 pixi run validate-dataset -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24
 
-# Dry-run: archive locally and preview the exact rsync target without transferring to GITA
+# Dry-run: archive raw I/Q locally and preview the exact rsync target without transferring to GITA
 pixi run compress-and-upload \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    --capture-mode usrp_rx_raw \
     -i ~/.ssh/id_ed25519_gita \
     --dry-run
 
 # Archive in O(1) RAM to ZIP64 .npz + .manifest.json and upload verified archives to GITA
 pixi run compress-and-upload \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    --capture-mode usrp_rx_raw \
     -i ~/.ssh/id_ed25519_gita
 
 # Opt-in: also include loose .complex64 and per-capture .meta.json files
 pixi run compress-and-upload \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    --capture-mode usrp_rx_raw \
     -i ~/.ssh/id_ed25519_gita \
     --include-raw
 
 # On a shared lab PC, pass your GITA username explicitly for attribution
 pixi run compress-and-upload \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    --capture-mode usrp_rx_raw \
     --ssh-user <your_gita_user> \
     -i ~/.ssh/<your_key>
 ```
@@ -215,7 +264,7 @@ optnet_ml/
 │       └── cli.py             # Unified acquisition CLI (init-campaign, capture-raw, sync-readme)
 ├── qpsk_src/                  # QPSK demodulator, pipeline, plots, diagnostics & GRC flowgraphs
 ├── 16qam_src/                 # 16-QAM demodulator, pipeline, plots, diagnostics & GRC flowgraphs
-├── tools/                     # Standalone offline DSP utilities
+├── tools/                     # Standalone offline DSP utilities (tools/offline_dsp.py for raw I/Q)
 ├── tests/                     # Automated unit and GNU Radio integration tests
 └── docs/                      # Detailed workflow, hardware, metrics, and diagnostics guides
 ```

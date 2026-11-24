@@ -34,7 +34,7 @@ pixi run python3 -m common.generate_tx --mode prbs --order 17 --output qpsk_src/
 # Or generate an ML-safe deterministic SHAKE-256 CSPRNG bitstream (anti-memorization)
 pixi run python3 -m common.generate_tx \
     --mode csprng --num-bits 2097152 --seed 2026 \
-    --output qpsk_src/data/tx_csprng_2026.txt
+    --output qpsk_src/data/tx_csprng.txt
 
 # Automated GRC capture (10 repetitions, float distance/power, scoped USRP USB recovery)
 python3 -m qpsk_src.src.main \

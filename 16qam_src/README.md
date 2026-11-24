@@ -39,7 +39,7 @@ This package provides GNU Radio Companion (GRC) 3.10 flowgraphs, high-throughput
 # Generate an ML-safe deterministic SHAKE-256 CSPRNG TX bitstream (multiple of 4 bits)
 pixi run python3 -m common.generate_tx \
     --mode csprng --num-bits 2097152 --seed 2026 \
-    --output 16qam_src/data/tx_csprng_2026.txt
+    --output 16qam_src/data/tx_csprng.txt
 
 # Offline 16-QAM demodulation + EVM analysis on a 1-sps dataset directory
 # (guards against usrp_rx_raw datasets that require offline DSP symbol recovery first)

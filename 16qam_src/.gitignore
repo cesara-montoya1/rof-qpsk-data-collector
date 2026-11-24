@@ -209,4 +209,8 @@ __marimo__/
 # Experiment outputs
 *.complex64
 *.log
-data/
+!data/
+data/*
+!data/tx.txt
+!data/tx_csprng.txt
+!data/tx_csprng.txt.txmeta.json

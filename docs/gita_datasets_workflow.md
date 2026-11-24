@@ -2,6 +2,21 @@
 
 Complete operational guide for managing experimental Radio-over-Fiber (RoF) datasets across **GitHub**, **GITA (`sofa` group)**, and **Google Drive LAFI**.
 
+## Table of Contents
+
+- [1. Storage Architecture (Where Everything Lives)](#1-storage-architecture-where-everything-lives)
+- [2. One-Time SSH Setup (Private Per Researcher)](#2-one-time-ssh-setup-private-per-researcher)
+- [3. Directory Structure & Self-Contained NPZ Naming](#3-directory-structure--self-contained-npz-naming)
+- [4. Common CLI Examples (`pixi run`)](#4-common-cli-examples-pixi-run)
+  - [4.1 Validate Distance Folder Structure](#41-validate-distance-folder-structure)
+  - [4.2 Archive Only (Local, No Upload)](#42-archive-only-local-no-upload)
+  - [4.3 Archive and Upload to GITA (`rsync` over SSH)](#43-archive-and-upload-to-gita-rsync-over-ssh)
+  - [4.4 Upload an Already-Archived Dataset](#44-upload-an-already-archived-dataset)
+  - [4.5 Demodulate Directly on GITA & Copy Lightweight CSV to Google Drive](#45-demodulate-directly-on-gita--copy-lightweight-csv-to-google-drive)
+- [5. Checking Upload Attribution & Group Permissions on GITA](#5-checking-upload-attribution--group-permissions-on-gita)
+- [6. Updating Lab PCs (`rclone-bisync`)](#6-updating-lab-pcs-rclone-bisync)
+- [7. Troubleshooting](#7-troubleshooting)
+
 ---
 
 ## 1. Storage Architecture (Where Everything Lives)
@@ -136,32 +151,42 @@ Whenever `--include-raw` is not set, the uploader verifies locally *before* invo
 If any `.complex64` file is unarchived or modified since the last archive—or no `.npz` exists—the uploader **aborts loudly** instead of silently transferring zero signal files.
 
 ```bash
-# 1. Dry-run first (verifies coverage, naming, SSH identity, and exact remote path without transferring):
+# 1. Dry-run first (raw I/Q campaign -> pass --capture-mode usrp_rx_raw):
 pixi run compress-and-upload \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    --capture-mode usrp_rx_raw \
     -i ~/.ssh/id_ed25519_gita \
     --dry-run
 
-# 2. Standard upload from your personal laptop (verified .npz + .manifest.json + campaign metadata):
+# 2. Standard upload for raw I/Q campaign (verified .npz + .manifest.json + campaign metadata):
 pixi run compress-and-upload \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    --capture-mode usrp_rx_raw \
     -i ~/.ssh/id_ed25519_gita
 
-# 3. Upload from a shared lab PC (explicit user + personal SSH key for attribution):
+# 3. Upload a legacy 1-sps GRC dataset (omitting --capture-mode defaults to usrp_rx_gui):
+pixi run compress-and-upload \
+    -d rof_qpsk/dfb/baseline_650mhz \
+    -i ~/.ssh/id_ed25519_gita
+
+# 4. Upload from a shared lab PC (explicit user + personal SSH key for attribution):
 pixi run compress-and-upload \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    --capture-mode usrp_rx_raw \
     --ssh-user hanna.colorado \
     -i ~/.ssh/id_ed25519_hanna
 
-# 4. Upload a flat local folder into a specific technology path on GITA:
+# 5. Upload a flat local folder into a specific technology path on GITA:
 pixi run compress-and-upload \
     -d ~/captures/nlna_step0p5db_370ma_650mhz_ch29 \
+    --capture-mode usrp_rx_raw \
     --tech-subdir rof_qpsk/uspl \
     -i ~/.ssh/id_ed25519_gita
 
-# 5. Opt-in: also upload loose .complex64 and per-capture .meta.json files alongside archives:
+# 6. Opt-in: also upload loose .complex64 and per-capture .meta.json files alongside archives:
 pixi run compress-and-upload \
     -d rof_qpsk/uspl/nlna_step0p5db_370ma_650mhz_ch24 \
+    --capture-mode usrp_rx_raw \
     -i ~/.ssh/id_ed25519_gita \
     --include-raw
 ```

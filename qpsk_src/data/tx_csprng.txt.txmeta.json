@@ -1,0 +1,8 @@
+{
+  "mode": "csprng",
+  "algorithm": "shake_256",
+  "seed": 2026,
+  "num_bits": 2097152,
+  "sha256": "204318f772875fe276a033036a2ccb0b984b08732fc1f2b72df75805dfcd5b30",
+  "zeros_fraction": 0.500579833984375
+}
