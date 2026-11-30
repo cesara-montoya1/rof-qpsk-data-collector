@@ -178,7 +178,8 @@ def test_upload_dataset_to_gita_success_with_audit_log(tmp_path: Path):
         assert mock_run.call_count == 3
 
         rsync_call_args = mock_run.call_args_list[1][0][0]
-        assert "-av" in rsync_call_args
+        assert "-rlv" in rsync_call_args
+        assert "--omit-dir-times" in rsync_call_args
         assert "--protect-args" in rsync_call_args
         assert "-avz" not in rsync_call_args
         assert "--progress" not in rsync_call_args
@@ -234,7 +235,8 @@ def test_upload_dataset_to_gita_include_raw_opt_in(tmp_path: Path):
         assert mock_run.call_count == 3
 
         rsync_call_args = mock_run.call_args_list[1][0][0]
-        assert "-av" in rsync_call_args
+        assert "-rlv" in rsync_call_args
+        assert "--omit-dir-times" in rsync_call_args
         assert "--protect-args" in rsync_call_args
         assert "-avz" not in rsync_call_args
         assert "--progress" not in rsync_call_args

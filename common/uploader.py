@@ -498,7 +498,8 @@ def upload_dataset_to_gita(
 
     rsync_cmd = [
         rsync_bin or "rsync",
-        "-av",
+        "-rlv",
+        "--omit-dir-times",
         "--protect-args",
         "--skip-compress=npz/complex64/h5",
         "--partial",
