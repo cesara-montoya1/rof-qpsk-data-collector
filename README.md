@@ -53,7 +53,7 @@ Use this table as your starting index to jump directly to the exact runbook or r
 - **Automated raw USRP acquisition & campaign workflow (`common/acquisition/`):** Run zero-config ad-hoc bursts (`pixi run capture-raw -o ...`) or full `experiment.toml` campaigns (`pixi run init-campaign` → `pixi run capture-raw -c ...` → `pixi run sync-readme`) with dual-backend capture (`python-uhd` primary + `gnuradio.uhd` fallback), live in-RAM QC (`RMS dBFS`, clipping, overflows, LO lock), typed retry exit codes, and dual-USRP-safe scoped USB resets (`ioctl(USBDEVFS_RESET)`).
 - **Streaming O(1)-RAM ZIP64 archival + external manifests:** Packs `.complex64` captures into uncompressed ZIP64 (`ZIP_STORED`) self-contained archives (`<capture_mode>_<technology>_<source>_<scenario>_<distance>.npz`) alongside external `<archive>.manifest.json` sidecars with SHA-256 checksums, folded `.meta.json` telemetry, `signal_domain`, and exact `data_byte_offset` offsets for O(1) `os.pread` ML slicing.
 - **Verified archive-only GITA uploads over SSH/rsync:** Uploads verified `.npz` + `.manifest.json` archives (plus campaign metadata/CSVs/README) to GITA's `sofa` UNIX group by default—excluding loose `.complex64` and per-capture `.meta.json` unless `--include-raw` is passed—with a pre-flight archive coverage guard, mandatory personal SSH identity (`-i` / `OPTNET_GITA_KEY`), `flock`-protected `upload_log.jsonl` auditing, and campus Wi-Fi port-block detection (`VisitanteUdeA` / `SoyUdeA`).
-- **Offline DSP & physical diagnostics:** FFT-accelerated time/phase synchronization, 4-rotation Bit Error Rate (BER) search, RMS/peak/best-window EVM, polar amplitude-vs-phase breakdown, error Power Spectral Density (PSD), 2D constellation density, burst error profiles, and a raw-mode guard preventing accidental 1-sps demodulation of `usrp_rx_raw` captures.
+- **Offline DSP & physical diagnostics:** FFT-accelerated time/phase synchronization, 4-rotation Bit Error Rate (BER) search, optional Gray-coded differential encoding/decoding (`--differential`, cycle-slip-immune for both QPSK and 16-QAM), RMS/peak/best-window EVM, polar amplitude-vs-phase breakdown, error Power Spectral Density (PSD), 2D constellation density, burst error profiles, and a raw-mode guard preventing accidental 1-sps demodulation of `usrp_rx_raw` captures.
 
 ---
 
@@ -224,17 +224,23 @@ srun --partition=full-gpu ./run_qpsk_demodulation.sh \
 | Task | Command | Purpose |
 | :--- | :--- | :--- |
 | `init-campaign` | `pixi run init-campaign -d <dir>` | Scaffold a validated `experiment.toml` campaign configuration. |
+| `tx-raw` | `pixi run tx-raw --mod qpsk --args "serial=<TX>"` | Pre-buffered zero-underrun RAM USRP transmitter (`--differential` optional). |
 | `capture-raw` | `pixi run capture-raw -o <dir> --distance <km> --osnr <dB>` | Acquire raw `complex64` USRP bursts (`-o` ad-hoc or `-c` campaign) with in-RAM QC and scoped USB recovery. |
+| `offline-dsp` | `pixi run offline-dsp --mod qpsk -i <file.complex64>` | Run offline GNU Radio DSP (RRC, Gardner, CMA, carrier recovery) on raw I/Q captures. |
 | `sync-readme` | `pixi run sync-readme -d <dir>` | Populate the auto-generated dataset inventory and QC anomaly block in a campaign `README.md`. |
 | `check-signal` | `pixi run check-signal <file.complex64>` | Quick QPSK constellation, BER, and EVM check. |
 | `check-signal-16qam` | `pixi run check-signal-16qam <file.complex64>` | Quick 16-QAM constellation, BER, and EVM check. |
+| `diagnostics-qpsk` | `pixi run diagnostics-qpsk --rx <file.complex64>` | Generate QPSK channel diagnostics (polar EVM, error PSD, density, burst profile, BER vs EVM). |
+| `diagnostics-16qam` | `pixi run diagnostics-16qam --rx <file.complex64>` | Generate 16-QAM channel diagnostics (polar EVM, error PSD, density, burst profile, BER vs EVM). |
 | `validate-dataset` | `pixi run validate-dataset -d <dir>` | Verify distance subfolder structure (`0km`, `2km`, `20km`, ...). |
 | `compress-dataset` | `pixi run compress-dataset -d <dir>` | Stream `.complex64` files in O(1) RAM into ZIP64 `ZIP_STORED` `.npz` archives + external `.manifest.json` sidecars. |
 | `compress-and-upload` | `pixi run compress-and-upload -d <dir> -i <key>` | Archive `.complex64` captures into `.npz` + `.manifest.json` and upload verified archives to GITA (archive-only by default; `--include-raw` opt-in). |
 | `upload-dataset` | `pixi run upload-dataset -d <dir> -i <key>` | Upload verified `.npz` + `.manifest.json` archives (plus campaign metadata/CSVs/README) to GITA with pre-flight coverage check (`--include-raw` opt-in). |
 | `demodulate-qpsk` | `pixi run demodulate-qpsk -d <dir>` | Run full QPSK demodulation pipeline and write CSV metrics (guards against `usrp_rx_raw`). |
 | `demodulate-16qam` | `pixi run demodulate-16qam -d <dir>` | Run full 16-QAM demodulation pipeline and write CSV metrics (guards against `usrp_rx_raw`). |
-| `plot-results` | `pixi run plot-results -d <dir>` | Generate BER/EVM curves with dispersion shading. |
+| `plot-results` | `pixi run plot-results -d <dir>` | Generate QPSK BER/EVM curves with dispersion shading (alias of `plot-results-qpsk`). |
+| `plot-results-qpsk` | `pixi run plot-results-qpsk -d <dir>` | Generate QPSK BER/EVM curves (pass `--include-diagnostics` for BER vs EVM). |
+| `plot-results-16qam` | `pixi run plot-results-16qam -d <dir>` | Generate 16-QAM BER/EVM curves (pass `--include-diagnostics` for BER vs EVM). |
 | `test` | `pixi run test` | Execute the full Pytest unit and integration test suite. |
 
 ---
