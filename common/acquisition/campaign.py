@@ -96,6 +96,7 @@ _ALLOWED_TX_REFERENCE_KEYS = frozenset(
         "sequence_type",
         "sha256",
         "num_bits",
+        "differential_encoding",
     }
 )
 
@@ -152,6 +153,7 @@ class TxReferenceConfig:
     sequence_type: str = "prbs17"
     sha256: str = ""
     num_bits: Optional[int] = None
+    differential_encoding: bool = False
 
 
 @dataclass(frozen=True)
@@ -478,6 +480,10 @@ def _parse_campaign_dict(raw: Mapping[str, Any]) -> CampaignConfig:
             if "num_bits" in tx_raw
             else None
         ),
+        differential_encoding=_require_bool(
+            tx_raw.get("differential_encoding", False),
+            "tx_reference.differential_encoding",
+        ),
     )
 
     # [notes] permits arbitrary researcher notes
@@ -530,6 +536,7 @@ def init_campaign_toml(
     optical_noise_metric: Optional[str] = None,
     tx_ref_path: Optional[str] = None,
     overwrite: bool = False,
+    differential_encoding: bool = False,
 ) -> Path:
     """Initialize a well-commented, immediately valid ``experiment.toml`` file.
 
@@ -576,6 +583,7 @@ def init_campaign_toml(
         else _DEFAULT_TX_REF_PATHS[validated_tech],
         "tx_ref_path",
     )
+    validated_diff = _require_bool(differential_encoding, "differential_encoding")
 
     dest_dir = Path(campaign_dir)
     if dest_dir.exists() and not dest_dir.is_dir():
@@ -631,6 +639,7 @@ def init_campaign_toml(
         'sequence_type = "prbs17"\n'
         'sha256 = ""\n'
         "# num_bits = 131071\n"
+        f"differential_encoding = {'true' if validated_diff else 'false'}\n"
         "\n"
         "[notes]\n"
         "# Arbitrary researcher notes are allowed in this section.\n"

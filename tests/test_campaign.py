@@ -74,6 +74,7 @@ def test_init_and_load_roundtrip_qpsk_uspl(tmp_path: Path) -> None:
     assert cfg.tx_reference.path == "qpsk_src/data/tx.txt"
     assert cfg.tx_reference.sequence_type == "prbs17"
     assert cfg.tx_reference.num_bits is None
+    assert cfg.tx_reference.differential_encoding is False
     assert cfg.notes == {}
 
     with pytest.raises(FrozenInstanceError):
@@ -95,6 +96,18 @@ def test_init_and_load_roundtrip_16qam_dfb(tmp_path: Path) -> None:
     assert cfg.experiment.capture_mode == "usrp_rx_headless"
     assert cfg.experiment.optical_noise_metric == "osnr"
     assert cfg.tx_reference.path == "16qam_src/data/tx.txt"
+
+
+def test_init_and_load_differential_encoding_flag(tmp_path: Path) -> None:
+    campaign_dir = tmp_path / "diff_campaign"
+    toml_path = init_campaign_toml(
+        campaign_dir,
+        technology="rof_16qam",
+        optical_source="uspl",
+        differential_encoding=True,
+    )
+    cfg = load_campaign_config(toml_path)
+    assert cfg.tx_reference.differential_encoding is True
 
 
 def test_init_campaign_toml_overwrite_guard_and_escaping(tmp_path: Path) -> None:

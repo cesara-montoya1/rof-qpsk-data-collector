@@ -3,6 +3,15 @@
 from typing import Any, Dict, Optional, Tuple
 import numpy as np
 
+from common.differential import (
+    GRAY_PAIR_TO_QUAD,
+    QUAD_TO_GRAY_BITS,
+    periodic_closure_repeats,
+    resolve_cycle_slip_rotations,
+    slice_quadrant,
+    sync_signals_differential,
+)
+
 from .evm import compute_evm
 
 # QPSK Constellation mapping:
@@ -78,6 +87,52 @@ def demodulate_qpsk(signal: np.ndarray) -> np.ndarray:
     bits[0::2] = imag_neg
     bits[1::2] = imag_neg ^ real_neg
     return bits
+
+
+def modulate_qpsk_differential(
+    bits: np.ndarray,
+    initial_quadrant: int = 0,
+    periodic_closure: bool = False,
+) -> np.ndarray:
+    """Modulate bits into Gray-coded differential QPSK (DQPSK) symbols.
+
+    Bit pairs map to counter-clockwise quadrant steps:
+    - 00 -> 0 (0 deg)
+    - 01 -> 1 (+90 deg)
+    - 11 -> 2 (+180 deg)
+    - 10 -> 3 (+270 deg)
+    """
+    bits_arr = np.asarray(bits, dtype=int)
+    if len(bits_arr) == 0:
+        return np.array([], dtype=np.complex128)
+
+    if len(bits_arr) % 2 != 0:
+        bits_arr = np.append(bits_arr, 0)
+
+    reshaped = bits_arr.reshape(-1, 2)
+    dq = GRAY_PAIR_TO_QUAD[(reshaped[:, 0] << 1) | reshaped[:, 1]]
+    if periodic_closure:
+        repeats = periodic_closure_repeats(dq)
+        if repeats > 1:
+            dq = np.tile(dq, repeats)
+
+    q_tx = (int(initial_quadrant) + np.cumsum(dq)) % 4
+    return QPSK_CONSTELLATION[q_tx]
+
+
+def demodulate_qpsk_differential(signal: np.ndarray) -> np.ndarray:
+    """Demodulate Gray-DQPSK symbols into bits using consecutive quadrant differences.
+
+    Returns ``2 * (len(signal) - 1)`` bits because sample 0 serves as the phase
+    reference for sample 1.
+    """
+    sig_arr = np.asarray(signal)
+    if len(sig_arr) < 2:
+        return np.array([], dtype=int)
+
+    q = slice_quadrant(sig_arr)
+    dq = (q[1:] - q[:-1]) % 4
+    return QUAD_TO_GRAY_BITS[dq].reshape(-1)
 
 
 def sync_signals(
@@ -216,6 +271,7 @@ def process_signal(
     skip_initial_symbols: int = 0,
     best_window_symbols: Optional[int] = None,
     periodic_tx: bool = False,
+    differential: bool = False,
 ) -> Dict[str, Any]:
     """
     Finds the optimal delay and phase rotation (1, 1j, -1, -1j) producing
@@ -228,6 +284,8 @@ def process_signal(
         best_window_symbols: Optional contiguous block size (M) to find the lowest-noise EVM window.
         periodic_tx: If True, treat tx_ref as a continuously repeating periodic sequence and align
             the full RX burst via sync_signals_periodic; otherwise use finite-burst sync_signals_complex.
+        differential: If True, use cycle-slip-immune differential synchronization and Gray-DQPSK
+            demodulation.
 
     Returns:
         Dict containing:
@@ -251,7 +309,7 @@ def process_signal(
     best_rx_s = None
 
     if len(tx_ref) == 0 or len(rx_signal) == 0:
-        return {
+        out = {
             "ber": 1.0,
             "detected_delay": 0,
             "phase_rotation": complex(1),
@@ -263,6 +321,66 @@ def process_signal(
             "evm_delta_rms_pct": None if best_window_symbols is None else float("nan"),
             "evm_delta_db": None if best_window_symbols is None else float("nan"),
             "best_window_start": None,
+        }
+        if differential:
+            out["cycle_slips"] = 0
+        return out
+
+    if differential:
+        start_idx = max(0, int(skip_initial_symbols))
+        tx_s, rx_s, delay = sync_signals_differential(
+            tx_ref,
+            rx_signal,
+            periodic_tx=periodic_tx,
+            start_index=start_idx,
+        )
+        n_sym = min(len(tx_s), len(rx_s))
+        if n_sym < 2 or start_idx >= n_sym - 1:
+            return {
+                "ber": 1.0,
+                "detected_delay": int(delay),
+                "phase_rotation": complex(1),
+                "evm_rms_pct": float("nan"),
+                "evm_db": float("nan"),
+                "evm_peak_pct": float("nan"),
+                "evm_best_rms_pct": None if best_window_symbols is None else float("nan"),
+                "evm_best_db": None if best_window_symbols is None else float("nan"),
+                "evm_delta_rms_pct": None if best_window_symbols is None else float("nan"),
+                "evm_delta_db": None if best_window_symbols is None else float("nan"),
+                "best_window_start": None,
+                "cycle_slips": 0,
+            }
+
+        b_ref = demodulate_qpsk_differential(tx_s[start_idx:n_sym])
+        b_rx = demodulate_qpsk_differential(rx_s[start_idx:n_sym])
+        n_bits = min(len(b_ref), len(b_rx))
+        best_ber = float(np.mean(b_ref[:n_bits] != b_rx[:n_bits])) if n_bits > 0 else 1.0
+
+        tx_eval = tx_s[start_idx:n_sym]
+        rx_eval = rx_s[start_idx:n_sym]
+        rot_seq, dom_rot, num_slips = resolve_cycle_slip_rotations(tx_eval, rx_eval)
+        rx_aligned = np.asarray(rx_s[:n_sym], dtype=np.complex128).copy()
+        rx_aligned[start_idx:n_sym] *= rot_seq
+
+        evm_res = compute_evm(
+            rx_aligned,
+            tx_s[:n_sym],
+            skip_initial_symbols=start_idx,
+            best_window_symbols=best_window_symbols,
+        )
+        return {
+            "ber": best_ber,
+            "detected_delay": int(delay),
+            "phase_rotation": complex(dom_rot),
+            "evm_rms_pct": evm_res["evm_rms_pct"],
+            "evm_db": evm_res["evm_db"],
+            "evm_peak_pct": evm_res["evm_peak_pct"],
+            "evm_best_rms_pct": evm_res.get("evm_best_rms_pct"),
+            "evm_best_db": evm_res.get("evm_best_db"),
+            "evm_delta_rms_pct": evm_res.get("evm_delta_rms_pct"),
+            "evm_delta_db": evm_res.get("evm_delta_db"),
+            "best_window_start": evm_res.get("best_window_start"),
+            "cycle_slips": int(num_slips),
         }
 
     if periodic_tx:

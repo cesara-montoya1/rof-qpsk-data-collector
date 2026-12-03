@@ -12,11 +12,15 @@ from pathlib import Path
 from typing import Dict, List, Optional, Union
 import numpy as np
 
+from common.differential import resolve_cycle_slip_rotations
 from .demodulator import (
     QAM16_CONSTELLATION,
     demodulate_16qam,
+    demodulate_16qam_differential,
     normalize_rx_to_tx,
     sync_signals_complex,
+    sync_signals_differential,
+    sync_signals_periodic,
 )
 
 
@@ -458,6 +462,8 @@ def generate_signal_diagnostics(
     subfolder: str = "diagnostics",
     skip_initial_symbols: int = 0,
     best_window_symbols: Optional[int] = None,
+    differential: bool = False,
+    periodic_tx: bool = False,
 ) -> List[Path]:
     """
     Generates single-signal diagnostic figures for 16-QAM:
@@ -472,36 +478,48 @@ def generate_signal_diagnostics(
 
     generated = []
 
-    tx_s, rx_s, _ = sync_signals_complex(tx_ref, rx_signal)
+    start_idx = max(0, int(skip_initial_symbols))
+    if differential:
+        tx_s, rx_s, _ = sync_signals_differential(
+            tx_ref, rx_signal, periodic_tx=periodic_tx, start_index=start_idx
+        )
+    elif periodic_tx:
+        tx_s, rx_s, _ = sync_signals_periodic(tx_ref, rx_signal, start_index=start_idx)
+    else:
+        tx_s, rx_s, _ = sync_signals_complex(tx_ref, rx_signal)
     if len(tx_s) == 0 or len(rx_s) == 0:
         return generated
 
-    rx_s_norm = normalize_rx_to_tx(rx_s, tx_s, skip_initial_symbols=skip_initial_symbols)
-    rotations = [1, 1j, -1, -1j]
-    best_rot = 1
-    best_ber = 1.0
-    b_ref = demodulate_16qam(tx_s)
-    bit_skip = 4 * max(0, int(skip_initial_symbols))
-
-    for rot in rotations:
-        rx_rot = rx_s_norm * rot
-        b_rx = demodulate_16qam(rx_rot)
-        n = min(len(b_ref), len(b_rx))
-        if n <= bit_skip:
-            continue
-        ber = float(np.mean(b_ref[bit_skip:n] != b_rx[bit_skip:n]))
-        if ber < best_ber:
-            best_ber = ber
-            best_rot = rot
-
-    rx_aligned = rx_s_norm * best_rot
-    n_sym = min(len(tx_s), len(rx_aligned))
-    start_idx = max(0, int(skip_initial_symbols))
+    rx_s_norm = normalize_rx_to_tx(rx_s, tx_s, skip_initial_symbols=start_idx)
+    n_sym = min(len(tx_s), len(rx_s_norm))
     if start_idx >= n_sym:
         start_idx = 0
 
     tx_eval = tx_s[start_idx:n_sym]
-    rx_norm = normalize_rx_to_tx(rx_aligned[start_idx:n_sym], tx_eval)
+    if differential:
+        rx_eval_raw = rx_s_norm[start_idx:n_sym]
+        rot_seq, _, _ = resolve_cycle_slip_rotations(tx_eval, rx_eval_raw)
+        rx_norm = normalize_rx_to_tx(rx_eval_raw * rot_seq, tx_eval)
+    else:
+        rotations = [1, 1j, -1, -1j]
+        best_rot = 1
+        best_ber = 1.0
+        b_ref = demodulate_16qam(tx_s)
+        bit_skip = 4 * start_idx
+
+        for rot in rotations:
+            rx_rot = rx_s_norm * rot
+            b_rx = demodulate_16qam(rx_rot)
+            n = min(len(b_ref), len(b_rx))
+            if n <= bit_skip:
+                continue
+            ber = float(np.mean(b_ref[bit_skip:n] != b_rx[bit_skip:n]))
+            if ber < best_ber:
+                best_ber = ber
+                best_rot = rot
+
+        rx_aligned = rx_s_norm * best_rot
+        rx_norm = normalize_rx_to_tx(rx_aligned[start_idx:n_sym], tx_eval)
 
     generated.append(
         plot_constellation_density(
@@ -524,8 +542,12 @@ def generate_signal_diagnostics(
         )
     )
 
-    rx_bits = demodulate_16qam(rx_norm)
-    tx_bits = demodulate_16qam(tx_eval)
+    if differential:
+        rx_bits = demodulate_16qam_differential(rx_s_norm[start_idx:n_sym])
+        tx_bits = demodulate_16qam_differential(tx_eval)
+    else:
+        rx_bits = demodulate_16qam(rx_norm)
+        tx_bits = demodulate_16qam(tx_eval)
     generated.append(
         plot_error_burst_profile(
             rx_bits=rx_bits,

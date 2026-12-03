@@ -11,13 +11,13 @@ from common.compressor import (
 )
 
 from .compressor import compress_distance_folder
-from .demodulator import modulate_qpsk, process_signal
+from .demodulator import modulate_qpsk, modulate_qpsk_differential, process_signal
 from .metadata import parse_filename_metadata
 from .storage import load_existing_results, save_results_safely
 from .validation import validate_dataset_dir
 
 
-def load_tx_reference(tx_ref_path: Path | str) -> np.ndarray:
+def load_tx_reference(tx_ref_path: Path | str, differential: bool = False) -> np.ndarray:
     """
     Loads TX reference bit string from file and converts it into complex QPSK symbols.
 
@@ -27,6 +27,7 @@ def load_tx_reference(tx_ref_path: Path | str) -> np.ndarray:
 
     Args:
         tx_ref_path: Path to the reference TX file (e.g. tx.txt).
+        differential: If True, encode using Gray-DQPSK with periodic ring-buffer closure.
 
     Returns:
         1D numpy array of complex QPSK symbols.
@@ -45,6 +46,8 @@ def load_tx_reference(tx_ref_path: Path | str) -> np.ndarray:
         if repeats > 1:
             # Odd-length PRBS sequences alternate 2-bit symbol alignments across wrap-arounds.
             bits = np.tile(bits, repeats)
+    if differential:
+        return modulate_qpsk_differential(bits, periodic_closure=True)
     return modulate_qpsk(bits)
 
 
@@ -55,6 +58,7 @@ def run_pipeline(
     skip_initial_symbols: int = 0,
     best_window_symbols: Optional[int] = None,
     periodic_tx: bool = True,
+    differential: bool = False,
 ) -> Path:
     """
     Runs the complete QPSK processing and demodulation pipeline on a dataset directory.
@@ -88,7 +92,7 @@ def run_pipeline(
     else:
         output_path = Path(output_csv_path)
 
-    tx_ref = load_tx_reference(tx_ref_path)
+    tx_ref = load_tx_reference(tx_ref_path, differential=differential)
     results_list, _ = load_existing_results(output_path)
     # Index existing records by filename for in-place updating and fast lookup
     existing_records_by_name: dict[str, dict[str, Any]] = {
@@ -136,6 +140,7 @@ def run_pipeline(
                     skip_initial_symbols=skip_initial_symbols,
                     best_window_symbols=best_window_symbols,
                     periodic_tx=periodic_tx,
+                    differential=differential,
                 )
 
                 if existing_rec is not None:

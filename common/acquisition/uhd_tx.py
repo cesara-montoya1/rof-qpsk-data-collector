@@ -67,10 +67,11 @@ def build_rrc_waveform(
     samp_sym: int = 4,
     beta: float = 0.35,
     peak_amplitude: float = 0.70,
+    differential: bool = False,
 ) -> np.ndarray:
     """Pre-modulate and circularly RRC-shape a TX bitstream into a ``complex64`` ring buffer.
 
-    Circular FFT convolution ensures zero edge discontinuity when the USRP
+    Circular convolution ensures zero edge discontinuity when the USRP
     loops continuously from the end of the buffer back to sample 0.
     """
     if mod not in ("qpsk", "16qam"):
@@ -82,7 +83,10 @@ def build_rrc_waveform(
 
     pkg = "qpsk_src" if mod == "qpsk" else "16qam_src"
     pipeline_mod = importlib.import_module(f"{pkg}.pipeline")
-    symbols = np.asarray(pipeline_mod.load_tx_reference(tx_ref_path), dtype=np.complex128)
+    symbols = np.asarray(
+        pipeline_mod.load_tx_reference(tx_ref_path, differential=differential),
+        dtype=np.complex128,
+    )
     if len(symbols) == 0:
         raise ValueError(f"TX reference file produced 0 symbols: {tx_ref_path}")
 
@@ -96,13 +100,19 @@ def build_rrc_waveform(
     upsampled = np.zeros(n_samples, dtype=np.complex128)
     upsampled[::samp_sym] = symbols
 
-    # Place symmetric RRC taps centered at index 0 for zero-phase circular convolution
-    h_circ = np.zeros(n_samples, dtype=np.float64)
     half = len(taps) // 2
-    h_circ[: half + 1] = taps[half:]
-    h_circ[-half:] = taps[:half]
+    try:
+        from scipy.signal import oaconvolve  # noqa: PLC0415
 
-    shaped = np.fft.ifft(np.fft.fft(upsampled) * np.fft.fft(h_circ))
+        padded = np.concatenate((upsampled[-half:], upsampled, upsampled[:half]))
+        shaped = oaconvolve(padded, taps, mode="valid")
+    except ImportError:
+        # Fallback for environments without scipy: exact zero-phase circular FFT convolution
+        h_circ = np.zeros(n_samples, dtype=np.float64)
+        h_circ[: half + 1] = taps[half:]
+        h_circ[-half:] = taps[:half]
+        shaped = np.fft.ifft(np.fft.fft(upsampled) * np.fft.fft(h_circ))
+
     peak = float(max(np.max(np.abs(shaped.real)), np.max(np.abs(shaped.imag))))
     if peak > 0.0:
         shaped = shaped * (peak_amplitude / peak)
@@ -296,6 +306,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="Optional transmit duration in seconds (0 = continuous until Ctrl+C).",
     )
+    parser.add_argument(
+        "--differential",
+        action="store_true",
+        help="Enable Gray-coded differential encoding with periodic ring-buffer closure.",
+    )
     return parser
 
 
@@ -318,11 +333,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         samp_sym=int(args.samp_sym),
         beta=float(args.beta),
         peak_amplitude=float(args.amplitude),
+        differential=bool(args.differential),
     )
     bps = 2 if args.mod == "qpsk" else 4
     bitrate_mbps = (samp_rate_hz / int(args.samp_sym)) * bps / 1e6
+    diff_tag = "on" if args.differential else "off"
     print(
-        f"[UHD TX BUILD] mod={args.mod} | file={tx_path} | rate={samp_rate_hz/1e6:.2f} MS/s | "
+        f"[UHD TX BUILD] mod={args.mod} | diff={diff_tag} | file={tx_path} | rate={samp_rate_hz/1e6:.2f} MS/s | "
         f"sps={args.samp_sym} | bitrate={bitrate_mbps:.2f} Mbps | built in {time.monotonic()-t0:.2f} s",
         flush=True,
     )

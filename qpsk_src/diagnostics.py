@@ -12,7 +12,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
-from .demodulator import QPSK_CONSTELLATION, demodulate_qpsk, sync_signals_complex
+from common.differential import resolve_cycle_slip_rotations
+from .demodulator import (
+    QPSK_CONSTELLATION,
+    demodulate_qpsk,
+    demodulate_qpsk_differential,
+    sync_signals_complex,
+    sync_signals_differential,
+    sync_signals_periodic,
+)
 from .evm import compute_evm
 
 
@@ -473,6 +481,8 @@ def generate_signal_diagnostics(
     subfolder: str = "diagnostics",
     skip_initial_symbols: int = 0,
     best_window_symbols: Optional[int] = None,
+    differential: bool = False,
+    periodic_tx: bool = False,
 ) -> List[Path]:
     """
     Generates single-signal diagnostic figures:
@@ -503,35 +513,47 @@ def generate_signal_diagnostics(
     generated = []
 
     # Synchronize and rotate
-    tx_s, rx_s, _ = sync_signals_complex(tx_ref, rx_signal)
+    start_idx = max(0, int(skip_initial_symbols))
+    if differential:
+        tx_s, rx_s, _ = sync_signals_differential(
+            tx_ref, rx_signal, periodic_tx=periodic_tx, start_index=start_idx
+        )
+    elif periodic_tx:
+        tx_s, rx_s, _ = sync_signals_periodic(tx_ref, rx_signal, start_index=start_idx)
+    else:
+        tx_s, rx_s, _ = sync_signals_complex(tx_ref, rx_signal)
     if len(tx_s) == 0 or len(rx_s) == 0:
         return generated
 
-    rotations = [1, 1j, -1, -1j]
-    best_rot = 1
-    best_ber = 1.0
-    b_ref = demodulate_qpsk(tx_s)
-    bit_skip = 2 * max(0, int(skip_initial_symbols))
-
-    for rot in rotations:
-        rx_rot = rx_s * rot
-        b_rx = demodulate_qpsk(rx_rot)
-        n = min(len(b_ref), len(b_rx))
-        if n <= bit_skip:
-            continue
-        ber = float(np.mean(b_ref[bit_skip:n] != b_rx[bit_skip:n]))
-        if ber < best_ber:
-            best_ber = ber
-            best_rot = rot
-
-    rx_aligned = rx_s * best_rot
-    n_sym = min(len(tx_s), len(rx_aligned))
-    start_idx = max(0, int(skip_initial_symbols))
+    n_sym = min(len(tx_s), len(rx_s))
     if start_idx >= n_sym:
         start_idx = 0
 
     tx_eval = tx_s[start_idx:n_sym]
-    rx_eval = rx_aligned[start_idx:n_sym]
+    if differential:
+        rx_eval_raw = rx_s[start_idx:n_sym]
+        rot_seq, _, _ = resolve_cycle_slip_rotations(tx_eval, rx_eval_raw)
+        rx_eval = rx_eval_raw * rot_seq
+    else:
+        rotations = [1, 1j, -1, -1j]
+        best_rot = 1
+        best_ber = 1.0
+        b_ref = demodulate_qpsk(tx_s)
+        bit_skip = 2 * start_idx
+
+        for rot in rotations:
+            rx_rot = rx_s * rot
+            b_rx = demodulate_qpsk(rx_rot)
+            n = min(len(b_ref), len(b_rx))
+            if n <= bit_skip:
+                continue
+            ber = float(np.mean(b_ref[bit_skip:n] != b_rx[bit_skip:n]))
+            if ber < best_ber:
+                best_ber = ber
+                best_rot = rot
+
+        rx_aligned = rx_s * best_rot
+        rx_eval = rx_aligned[start_idx:n_sym]
 
     # Power scale normalization
     scale = np.sqrt(np.mean(np.abs(tx_eval)**2) / (np.mean(np.abs(rx_eval)**2) + 1e-12))
@@ -561,8 +583,12 @@ def generate_signal_diagnostics(
     generated.append(p3)
 
     # 4. Error Burst Profile
-    rx_bits = demodulate_qpsk(rx_norm)
-    tx_bits = demodulate_qpsk(tx_eval)
+    if differential:
+        rx_bits = demodulate_qpsk_differential(rx_s[start_idx:n_sym])
+        tx_bits = demodulate_qpsk_differential(tx_eval)
+    else:
+        rx_bits = demodulate_qpsk(rx_norm)
+        tx_bits = demodulate_qpsk(tx_eval)
     p4 = plot_error_burst_profile(
         rx_bits=rx_bits,
         tx_bits=tx_bits,

@@ -118,6 +118,7 @@ def run_offline_dsp(
     skip_initial_symbols: int = 1000,
     best_window_symbols: Optional[int] = None,
     output_symbols_path: Optional[Path | str] = None,
+    differential: bool = False,
 ) -> Dict[str, Any]:
     """Recovers symbols offline and evaluates BER/EVM against TX reference."""
     symbols = recover_symbols_offline(
@@ -141,13 +142,14 @@ def run_offline_dsp(
         if tx_ref_path
         else Path(__file__).resolve().parent.parent / pkg / "data" / "tx.txt"
     )
-    tx_ref = pipeline_mod.load_tx_reference(ref_path)
+    tx_ref = pipeline_mod.load_tx_reference(ref_path, differential=differential)
     metrics = demod_mod.process_signal(
         tx_ref,
         symbols,
         skip_initial_symbols=skip_initial_symbols,
         best_window_symbols=best_window_symbols,
         periodic_tx=True,
+        differential=differential,
     )
     metrics["num_recovered_symbols"] = int(len(symbols))
     return metrics
@@ -166,6 +168,11 @@ def main() -> None:
     parser.add_argument("--skip-initial-symbols", type=int, default=1000)
     parser.add_argument("--best-window-symbols", type=int, default=None)
     parser.add_argument("--output-symbols", "-o", default=None)
+    parser.add_argument(
+        "--differential",
+        action="store_true",
+        help="Use Gray-coded differential decoding and cycle-slip-immune synchronization.",
+    )
 
     args = parser.parse_args()
     res = run_offline_dsp(
@@ -178,12 +185,15 @@ def main() -> None:
         skip_initial_symbols=args.skip_initial_symbols,
         best_window_symbols=args.best_window_symbols,
         output_symbols_path=args.output_symbols,
+        differential=args.differential,
     )
     print(f"[{args.mod.upper()} OFFLINE DSP] Symbols: {res['num_recovered_symbols']}")
     print(f"  BER:          {res['ber']:.6f}")
     print(f"  EVM RMS (%):  {res['evm_rms_pct']:.2f}%")
     print(f"  EVM (dB):     {res['evm_db']:.2f} dB")
     print(f"  Delay:        {res['detected_delay']} | Rotation: {res['phase_rotation']}")
+    if args.differential:
+        print(f"  Cycle slips:  {res.get('cycle_slips', 0)}")
 
 
 if __name__ == "__main__":

@@ -464,6 +464,8 @@ def plot_constellation(
     max_scatter_points: int = 50000,
     show: bool = False,
     return_metrics: bool = False,
+    differential: bool = False,
+    periodic_tx: bool = False,
 ) -> Union[Path, Tuple[Path, dict]]:
     """
     Plots QPSK constellation diagram showing BER and EVM metrics, with optional warm-up symbol
@@ -493,7 +495,15 @@ def plot_constellation(
     import matplotlib.pyplot as plt
     import numpy as np
 
-    from .demodulator import QPSK_CONSTELLATION, demodulate_qpsk, sync_signals_complex
+    from common.differential import resolve_cycle_slip_rotations
+    from .demodulator import (
+        QPSK_CONSTELLATION,
+        demodulate_qpsk,
+        demodulate_qpsk_differential,
+        sync_signals_complex,
+        sync_signals_differential,
+        sync_signals_periodic,
+    )
     from .evm import compute_evm
 
     if output_file is None:
@@ -522,7 +532,17 @@ def plot_constellation(
         return (output_file, empty_metrics) if return_metrics else output_file
 
     # Time synchronization
-    tx_s, rx_s, detected_delay = sync_signals_complex(tx_ref, rx_signal)
+    start_idx = max(0, int(skip_initial_symbols))
+    if differential:
+        tx_s, rx_s, detected_delay = sync_signals_differential(
+            tx_ref, rx_signal, periodic_tx=periodic_tx, start_index=start_idx
+        )
+    elif periodic_tx:
+        tx_s, rx_s, detected_delay = sync_signals_periodic(
+            tx_ref, rx_signal, start_index=start_idx
+        )
+    else:
+        tx_s, rx_s, detected_delay = sync_signals_complex(tx_ref, rx_signal)
     if len(tx_s) == 0 or len(rx_s) == 0:
         fig, ax = plt.subplots(figsize=(6, 6), dpi=150)
         ax.text(0.5, 0.5, "Synchronization Failed", ha="center", va="center")
@@ -537,32 +557,46 @@ def plot_constellation(
     best_ber = 1.0
     n_bit_errors = 0
     n_bits_eval = 0
-    b_ref = demodulate_qpsk(tx_s)
-    bit_skip = 2 * max(0, int(skip_initial_symbols))
+    num_slips = 0
 
-    for rot in rotations:
-        rx_rot = rx_s * rot
-        b_rx = demodulate_qpsk(rx_rot)
-        n = min(len(b_ref), len(b_rx))
-        if n <= bit_skip:
-            continue
-        errors = int(np.sum(b_ref[bit_skip:n] != b_rx[bit_skip:n]))
-        total_eval = int(n - bit_skip)
-        ber = float(errors / total_eval)
-        if ber < best_ber:
-            best_ber = ber
-            best_rot = rot
-            n_bit_errors = errors
-            n_bits_eval = total_eval
-
-    rx_aligned = rx_s * best_rot
-    n_sym = min(len(tx_s), len(rx_aligned))
-    start_idx = max(0, int(skip_initial_symbols))
+    n_sym = min(len(tx_s), len(rx_s))
     if start_idx >= n_sym:
         start_idx = 0
 
-    tx_eval = tx_s[start_idx:n_sym]
-    rx_eval = rx_aligned[start_idx:n_sym]
+    if differential:
+        tx_eval = tx_s[start_idx:n_sym]
+        rx_eval_raw = rx_s[start_idx:n_sym]
+        b_ref = demodulate_qpsk_differential(tx_eval)
+        b_rx = demodulate_qpsk_differential(rx_eval_raw)
+        n = min(len(b_ref), len(b_rx))
+        if n > 0:
+            n_bit_errors = int(np.sum(b_ref[:n] != b_rx[:n]))
+            n_bits_eval = int(n)
+            best_ber = float(n_bit_errors / n_bits_eval)
+        rot_seq, best_rot, num_slips = resolve_cycle_slip_rotations(tx_eval, rx_eval_raw)
+        rx_eval = rx_eval_raw * rot_seq
+    else:
+        b_ref = demodulate_qpsk(tx_s)
+        bit_skip = 2 * start_idx
+
+        for rot in rotations:
+            rx_rot = rx_s * rot
+            b_rx = demodulate_qpsk(rx_rot)
+            n = min(len(b_ref), len(b_rx))
+            if n <= bit_skip:
+                continue
+            errors = int(np.sum(b_ref[bit_skip:n] != b_rx[bit_skip:n]))
+            total_eval = int(n - bit_skip)
+            ber = float(errors / total_eval)
+            if ber < best_ber:
+                best_ber = ber
+                best_rot = rot
+                n_bit_errors = errors
+                n_bits_eval = total_eval
+
+        rx_aligned = rx_s * best_rot
+        tx_eval = tx_s[start_idx:n_sym]
+        rx_eval = rx_aligned[start_idx:n_sym]
 
     # Power scale normalization
     scale = np.sqrt(np.mean(np.abs(tx_eval) ** 2) / (np.mean(np.abs(rx_eval) ** 2) + 1e-12))
@@ -581,6 +615,8 @@ def plot_constellation(
     evm_peak = float(evm_res.get("evm_peak_pct", 0.0))
 
     rot_str = rot_labels.get(best_rot, str(best_rot))
+    if differential:
+        rot_str = f"{rot_str} (diff, slips={num_slips})" if num_slips > 0 else f"{rot_str} (diff)"
     if best_ber == 0.0:
         ber_str = "0.000000 (0 errors)"
     elif best_ber < 1e-4:

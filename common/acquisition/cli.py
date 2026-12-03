@@ -372,6 +372,7 @@ def _handle_init_campaign(args: argparse.Namespace) -> None:
         optical_noise_metric=args.optical_noise_metric,
         tx_ref_path=args.tx_ref,
         overwrite=args.overwrite,
+        differential_encoding=bool(args.differential),
     )
     print(f"Initialized campaign manifest: {toml_path}")
 
@@ -459,6 +460,11 @@ def _handle_capture_raw(
         args.clock_sync
         if args.clock_sync is not None
         else (config.rf_usrp.clock_sync if config is not None else "independent")
+    )
+    differential_encoding = (
+        bool(args.differential)
+        if args.differential is not None
+        else (config.tx_reference.differential_encoding if config is not None else False)
     )
 
     if args.usrp_args is not None:
@@ -633,6 +639,7 @@ def _handle_capture_raw(
                 telemetry["usb_reset_used"] = usb_reset_used
                 telemetry["runner_stderr_overflows"] = int(result.uhd_overflow_markers)
                 telemetry["tx_ref_sha256"] = tx_ref_sha256
+                telemetry["differential_encoding"] = differential_encoding
                 telemetry["git_commit"] = git_commit
                 _atomic_write_json(meta_path, telemetry)
 
@@ -665,6 +672,7 @@ def _handle_capture_raw(
                     "retries": retries_used,
                     "usb_reset_used": usb_reset_used,
                     "tx_ref_sha256": tx_ref_sha256,
+                    "differential_encoding": differential_encoding,
                     "git_commit": git_commit,
                 }
                 append_capture_jsonl(dest_dir / "captures.jsonl", jsonl_record)
@@ -831,6 +839,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--overwrite",
         action="store_true",
         help="Overwrite an existing experiment.toml atomically.",
+    )
+    init_parser.add_argument(
+        "--differential",
+        action="store_true",
+        help="Record differential_encoding = true in [tx_reference].",
     )
 
     # 2. capture-raw
@@ -1035,6 +1048,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--sync-readme",
         action="store_true",
         help="Automatically update README.md inventory after the capture sweep.",
+    )
+    cap_parser.add_argument(
+        "--differential",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Record differential_encoding provenance in capture metadata (default: from experiment.toml or false).",
     )
 
     # 3. sync-readme

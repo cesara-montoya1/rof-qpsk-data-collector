@@ -55,6 +55,11 @@ def main() -> None:
         default=None,
         help="Contiguous symbol block size to find best-case EVM window (default: None).",
     )
+    run_parser.add_argument(
+        "--differential",
+        action="store_true",
+        help="Use Gray quadrant-differential 16-QAM decoding and cycle-slip-immune sync.",
+    )
 
     # Subcommand: plot
     plot_parser = subparsers.add_parser(
@@ -155,6 +160,11 @@ def main() -> None:
         default=None,
         help="Block size (M) for best-case EVM window (default: None).",
     )
+    diag_parser.add_argument(
+        "--differential",
+        action="store_true",
+        help="Use Gray quadrant-differential 16-QAM decoding and cycle-slip-immune sync.",
+    )
 
     # Subcommand: constellation
     constellation_parser = subparsers.add_parser(
@@ -204,6 +214,11 @@ def main() -> None:
         "--no-show",
         action="store_true",
         help="Do not display interactive plot window (headless or batch mode).",
+    )
+    constellation_parser.add_argument(
+        "--differential",
+        action="store_true",
+        help="Use Gray quadrant-differential 16-QAM decoding and cycle-slip-immune sync.",
     )
 
     # Subcommand: compress
@@ -262,6 +277,7 @@ def main() -> None:
             output_csv_path=args.output_csv,
             skip_initial_symbols=args.skip_initial_symbols,
             best_window_symbols=args.best_window_symbols,
+            differential=args.differential,
         )
         print(f"Pipeline executed successfully. Output saved to: {output_csv}")
 
@@ -320,7 +336,7 @@ def main() -> None:
             )
 
         if args.rx:
-            tx_symbols = load_tx_reference(args.tx_ref)
+            tx_symbols = load_tx_reference(args.tx_ref, differential=args.differential)
             rx_samples = np.fromfile(args.rx, dtype=np.complex64)
             generated_plots.extend(
                 generate_signal_diagnostics(
@@ -330,6 +346,7 @@ def main() -> None:
                     subfolder=args.subfolder,
                     skip_initial_symbols=args.skip_initial_symbols,
                     best_window_symbols=args.best_window_symbols,
+                    differential=args.differential,
                 )
             )
 
@@ -360,7 +377,7 @@ def main() -> None:
             else:
                 raise FileNotFoundError(f"Archivo de referencia TX no encontrado: {tx_ref_path}")
 
-        tx_symbols = load_tx_reference(tx_ref_path)
+        tx_symbols = load_tx_reference(tx_ref_path, differential=args.differential)
         rx_samples = np.fromfile(rx_path, dtype=np.complex64)
 
         is_temp_output = args.output is None
@@ -379,6 +396,7 @@ def main() -> None:
             best_window_symbols=args.best_window_symbols,
             show=not args.no_show,
             return_metrics=True,
+            differential=args.differential,
         )
 
         status_tag = "SIN ERRORES ✅" if metrics["ber"] == 0.0 else f"BER: {metrics['ber']:.2e}"

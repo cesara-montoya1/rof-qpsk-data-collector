@@ -61,6 +61,40 @@ def test_build_rrc_waveform_roundtrip_qpsk_and_16qam(tmp_path: Path) -> None:
         assert res["evm_rms_pct"] < 1.0
 
 
+def test_build_rrc_waveform_differential_roundtrip(tmp_path: Path) -> None:
+    tx_file = tmp_path / "tx_csprng.txt"
+    generate_csprng_bits(num_bits=8192, seed=2026, file_path=tx_file)
+
+    for mod, sps in (("qpsk", 2), ("qpsk", 4), ("16qam", 4)):
+        wf = build_rrc_waveform(
+            mod=mod,
+            tx_ref_path=tx_file,
+            samp_sym=sps,
+            peak_amplitude=0.70,
+            differential=True,
+        )
+        assert wf.dtype == np.complex64
+        assert wf.flags["C_CONTIGUOUS"]
+
+        taps = design_rrc_taps(sps=sps, beta=0.35, span_symbols=11)
+        h_circ = np.zeros(len(wf), dtype=np.float64)
+        half = len(taps) // 2
+        h_circ[: half + 1] = taps[half:]
+        h_circ[-half:] = taps[:half]
+        mf = np.fft.ifft(np.fft.fft(wf.astype(np.complex128)) * np.fft.fft(h_circ))
+        syms = np.tile(mf[::sps], 2)[137 : 137 + 1500] * 1j
+
+        if mod == "qpsk":
+            ref = load_qpsk_ref(tx_file, differential=True)
+            res = process_qpsk(ref, syms, periodic_tx=True, differential=True)
+        else:
+            ref = qam16_pipeline.load_tx_reference(tx_file, differential=True)
+            res = qam16_demod.process_signal(ref, syms, periodic_tx=True, differential=True)
+
+        assert res["ber"] == 0.0
+        assert res["evm_rms_pct"] < 1.0
+
+
 def test_inject_send_frames_helper() -> None:
     assert _inject_send_frames("") == "num_send_frames=1024"
     assert _inject_send_frames("serial=327AB2E") == "serial=327AB2E,num_send_frames=1024"

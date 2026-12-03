@@ -213,6 +213,7 @@ Any plain ASCII file containing `'0'` and `'1'` characters (with no newlines, id
 2. **On TX:** pass `--file-tx path/to/custom_bits.txt` to `qpsk_tx_v2_burst.py` or `16qam_tx_burst.py`.
 3. **On RX (`experiment.toml` provenance):** pass `--tx-ref path/to/custom_bits.txt` to `pixi run init-campaign` (or edit `[tx_reference]` in `experiment.toml`). `capture-raw -c` will automatically record that exact file's SHA-256 digest in `.campaign_snapshot.json`, every `.meta.json`, and `captures.jsonl`. *(Note: zero-config ad-hoc `capture-raw -o` without `experiment.toml` hashes the default `<pkg>/data/tx.txt`; use `init-campaign --tx-ref ...` whenever changing the TX file.)*
 4. **Offline DSP:** pass `--tx-ref path/to/custom_bits.txt` to `tools/offline_dsp.py`.
+5. **Optional Gray-coded differential encoding (`--differential`):** to make transmissions immune to 90° phase ambiguities and mid-burst cycle slips (Gray-DQPSK for QPSK, Gray quadrant-differential for 16-QAM), pass `--differential` to the pre-buffered TX (`pixi run tx-raw --differential` or `/usr/bin/python3 -m common.acquisition.uhd_tx --differential`), `pixi run init-campaign --differential` (sets `differential_encoding = true` in `experiment.toml` and `.meta.json`), `tools/offline_dsp.py --differential`, and `qpsk_src`/`16qam_src` CLIs (`run`, `constellation`, `diagnostics`). Non-differential mode (`differential = false`) remains the default.
 
 ### 3.4 Bench Verification of Raw I/Q Captures
 
