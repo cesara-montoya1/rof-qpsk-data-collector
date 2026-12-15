@@ -178,12 +178,18 @@ def test_upload_dataset_to_gita_success_with_audit_log(tmp_path: Path):
         assert mock_run.call_count == 3
 
         rsync_call_args = mock_run.call_args_list[1][0][0]
+        rsync_call_kwargs = mock_run.call_args_list[1][1]
         assert "-rlv" in rsync_call_args
+        assert "--human-readable" in rsync_call_args
+        assert "--info=progress2" in rsync_call_args
         assert "--omit-dir-times" in rsync_call_args
         assert "--protect-args" in rsync_call_args
         assert "-avz" not in rsync_call_args
         assert "--progress" not in rsync_call_args
         assert "--skip-compress=npz/complex64/h5" in rsync_call_args
+        assert rsync_call_kwargs.get("stdout") is None
+        assert rsync_call_kwargs.get("stderr") == subprocess.PIPE
+        assert not rsync_call_kwargs.get("capture_output")
         assert "--exclude=*.complex64" in rsync_call_args
         assert "--exclude=*.COMPLEX64" in rsync_call_args
         assert "--exclude=*.meta.json" in rsync_call_args
@@ -235,12 +241,18 @@ def test_upload_dataset_to_gita_include_raw_opt_in(tmp_path: Path):
         assert mock_run.call_count == 3
 
         rsync_call_args = mock_run.call_args_list[1][0][0]
+        rsync_call_kwargs = mock_run.call_args_list[1][1]
         assert "-rlv" in rsync_call_args
+        assert "--human-readable" in rsync_call_args
+        assert "--info=progress2" in rsync_call_args
         assert "--omit-dir-times" in rsync_call_args
         assert "--protect-args" in rsync_call_args
         assert "-avz" not in rsync_call_args
         assert "--progress" not in rsync_call_args
         assert "--skip-compress=npz/complex64/h5" in rsync_call_args
+        assert rsync_call_kwargs.get("stdout") is None
+        assert rsync_call_kwargs.get("stderr") == subprocess.PIPE
+        assert not rsync_call_kwargs.get("capture_output")
         assert "--exclude=*.complex64" not in rsync_call_args
         assert "--exclude=*.COMPLEX64" not in rsync_call_args
         assert "--exclude=*.meta.json" not in rsync_call_args

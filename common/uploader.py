@@ -499,6 +499,8 @@ def upload_dataset_to_gita(
     rsync_cmd = [
         rsync_bin or "rsync",
         "-rlv",
+        "--human-readable",
+        "--info=progress2",
         "--omit-dir-times",
         "--protect-args",
         "--skip-compress=npz/complex64/h5",
@@ -555,14 +557,15 @@ def upload_dataset_to_gita(
     try:
         transfer_res = subprocess.run(
             rsync_cmd,
-            capture_output=True,
+            stdout=None,
+            stderr=subprocess.PIPE,
             text=True,
             timeout=timeout_seconds,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         return False, f"Error ejecutando rsync hacia GITA: {exc}{rsync_hint}"
     if transfer_res.returncode != 0:
-        err = transfer_res.stderr.strip()
+        err = (transfer_res.stderr or "").strip()
         return False, f"Error ejecutando rsync hacia GITA: {err}{rsync_hint}"
 
     stats = _collect_dataset_stats(local_path, include_raw=include_raw)

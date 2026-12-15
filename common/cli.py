@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import tomllib
 from typing import Sequence
 
 from .compressor import (
@@ -95,10 +96,32 @@ def add_upload_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def resolve_capture_mode(
+    dataset_path: Path, explicit_mode: str | None
+) -> str:
+    """Resolve capture_mode from explicit CLI flag, sibling/parent experiment.toml, or default."""
+    if explicit_mode:
+        return explicit_mode
+    for candidate in (
+        dataset_path / "experiment.toml",
+        dataset_path.parent / "experiment.toml",
+    ):
+        if candidate.is_file():
+            try:
+                with candidate.open("rb") as fh:
+                    data = tomllib.load(fh)
+                mode = data.get("experiment", {}).get("capture_mode")
+                if isinstance(mode, str) and mode.strip():
+                    return mode.strip()
+            except (OSError, tomllib.TOMLDecodeError):
+                pass
+    return DEFAULT_CAPTURE_MODE
+
+
 def handle_compress_command(args: argparse.Namespace) -> None:
     """Shared implementation of the `compress` subcommand across common/QPSK/16-QAM CLIs."""
     path = Path(args.dataset_dir)
-    capture_mode = getattr(args, "capture_mode", DEFAULT_CAPTURE_MODE)
+    capture_mode = resolve_capture_mode(path, getattr(args, "capture_mode", None))
     scenario_name = getattr(args, "scenario_name", None)
     force = getattr(args, "force", False)
 
@@ -169,8 +192,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     compress_parser.add_argument(
         "--capture-mode",
         type=str,
-        default=DEFAULT_CAPTURE_MODE,
-        help=f"Capture mode prefix for NPZ names (presets: {', '.join(KNOWN_CAPTURE_MODES)}; default: {DEFAULT_CAPTURE_MODE}).",
+        default=None,
+        help=(
+            f"Capture mode prefix for NPZ names (presets: {', '.join(KNOWN_CAPTURE_MODES)}; "
+            f"default: inferred from experiment.toml or '{DEFAULT_CAPTURE_MODE}')."
+        ),
     )
     compress_parser.add_argument(
         "--scenario-name",
@@ -205,8 +231,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     upload_parser.add_argument(
         "--capture-mode",
         type=str,
-        default=DEFAULT_CAPTURE_MODE,
-        help=f"Capture mode metadata recorded in upload_log.jsonl (default: {DEFAULT_CAPTURE_MODE}).",
+        default=None,
+        help=(
+            f"Capture mode metadata recorded in upload_log.jsonl "
+            f"(default: inferred from experiment.toml or '{DEFAULT_CAPTURE_MODE}')."
+        ),
     )
     add_upload_arguments(upload_parser)
 
@@ -227,6 +256,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.command == "compress":
         handle_compress_command(args)
     elif args.command == "upload":
+        upload_capture_mode = resolve_capture_mode(
+            Path(args.dataset_dir), args.capture_mode
+        )
         success, msg = upload_dataset_to_gita(
             dataset_path=args.dataset_dir,
             ssh_host=args.ssh_host,
@@ -235,7 +267,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             remote_root=args.remote_root,
             tech_subdir=args.tech_subdir,
             researcher=args.researcher,
-            capture_mode=args.capture_mode,
+            capture_mode=upload_capture_mode,
             include_raw=bool(getattr(args, "include_raw", False)),
             ignore_wifi_check=args.ignore_wifi_check,
             dry_run=args.dry_run,

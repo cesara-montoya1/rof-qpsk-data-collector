@@ -203,3 +203,20 @@ def test_qpsk_cli_compress_delegates_to_common(tmp_path: Path, monkeypatch, caps
     assert "usrp_rx_gui_rof_qpsk_dfb_exp_cli_0km.npz" in captured
     assert "DRY RUN" in captured
     assert "--exclude=*.complex64" in captured
+
+
+def test_common_cli_infers_capture_mode_from_experiment_toml(tmp_path: Path, capsys):
+    dataset_dir = tmp_path / "rof_qpsk" / "uspl" / "20261215"
+    dist_dir = dataset_dir / "20km"
+    dist_dir.mkdir(parents=True)
+    (dataset_dir / "experiment.toml").write_text(
+        '[experiment]\ncapture_mode = "usrp_rx_raw"\n',
+        encoding="utf-8",
+    )
+    np.array([1 + 1j, -1 - 1j], dtype=np.complex64).tofile(dist_dir / "signal.complex64")
+
+    common_main(["compress", "-d", str(dist_dir)])
+    capsys.readouterr()
+
+    assert (dist_dir / "usrp_rx_raw_rof_qpsk_uspl_20261215_20km.npz").is_file()
+    assert not (dist_dir / "usrp_rx_gui_rof_qpsk_uspl_20261215_20km.npz").exists()
